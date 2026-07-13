@@ -291,7 +291,7 @@ function viewHome() {
     <div class="stats">
       <div class="stat"><b>${SESSIONS.length}</b><span>workouts done</span></div>
       <div class="stat"><b>${streak}</b><span>week streak 🔥</span></div>
-      <div class="stat"><b>${LOGS.length}</b><span>lifts logged</span></div>
+      <div class="stat"><b>${LOGS.length}</b><span>weights logged</span></div>
     </div>
     <div class="weekbar">
       <div class="lbl"><span>This week</span><span>${doneCount} / 6 days</span></div>
@@ -339,8 +339,7 @@ function viewSession(dayId) {
         ${lastBadge(e.id)}
       </button>
       <div class="quicklog" id="ql-${e.id}" style="display:none">
-        <input type="text" inputmode="decimal" placeholder="Weight kg" id="qlw-${e.id}">
-        <input type="number" inputmode="numeric" placeholder="Reps" id="qlr-${e.id}">
+        <input type="text" inputmode="decimal" placeholder="Weight kg (0 = bodyweight)" id="qlw-${e.id}">
         <button class="save" onclick="quickLog('${e.id}')">Log</button>
       </div>
       <div style="text-align:right;margin:-4px 4px 10px"><button style="font-size:12px;font-weight:700;color:var(--pink)" onclick="toggleQuick('${e.id}')">⚖ log weight</button></div>
@@ -372,10 +371,9 @@ function toggleQuick(exId) {
 }
 function quickLog(exId) {
   const w = parseW($(`#qlw-${CSS.escape(exId)}`).value);
-  const r = parseInt($(`#qlr-${CSS.escape(exId)}`).value, 10) || null;
-  if (!w || w <= 0) { toast('Pop in a weight first 😊'); return; }
-  const isPR = addLog(exId, w, r, todayISO());
-  if (isPR) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
+  if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
+  const isPR = addLog(exId, w, null, todayISO());
+  if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
   render();
 }
@@ -424,8 +422,7 @@ function viewExercise(dayId, exId) {
   <div class="card">
     <h3>Log today's lift</h3>
     <div class="log-form">
-      <div class="field"><label>Weight (kg)</label><input type="text" inputmode="decimal" id="lw" placeholder="36"></div>
-      <div class="field"><label>Reps (optional)</label><input type="number" inputmode="numeric" id="lr" placeholder="12"></div>
+      <div class="field full"><label>Weight (kg) · 0 = bodyweight</label><input type="text" inputmode="decimal" id="lw" placeholder="36"></div>
       <div class="field full"><label>Date</label><input type="date" id="ld" value="${todayISO()}"></div>
       <button class="log-save" onclick="fullLog('${d.id}','${e.id}')">Save lift ✨</button>
     </div>
@@ -438,11 +435,10 @@ function viewExercise(dayId, exId) {
 }
 function fullLog(dayId, exId) {
   const w = parseW($('#lw').value);
-  const r = parseInt($('#lr').value, 10) || null;
   const date = $('#ld').value || todayISO();
-  if (!w || w <= 0) { toast('Pop in a weight first 😊'); return; }
-  const isPR = addLog(exId, w, r, date);
-  if (isPR) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
+  if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
+  const isPR = addLog(exId, w, null, date);
+  if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
   render();
 }
 function delLog(id) {
