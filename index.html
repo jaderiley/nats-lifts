@@ -3,24 +3,105 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Nats Lifts 💪</title>
-<meta name="description" content="Nats' personal gym tracker — week plan, workouts and progressive overload.">
-<meta name="theme-color" content="#FFF7F5">
+<title>Nat's ✨</title>
+<meta name="description" content="Nat's home — all her apps in one place.">
+<meta name="theme-color" content="#FFFBF7">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Nats Lifts">
+<meta name="apple-mobile-web-app-title" content="Nat's">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="./styles.css">
+<style>
+:root {
+  --bg: #FFFBF7; --card: #fff; --ink: #33302E; --muted: #A39A94;
+  --pink: #ED5C86; --coral: #FF8E6E; --green: #2E9E68; --leaf: #7BC86C;
+  --radius: 24px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body {
+  font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+  background: var(--bg); color: var(--ink); min-height: 100vh;
+  padding: 26px 20px calc(30px + env(safe-area-inset-bottom));
+  max-width: 480px; margin: 0 auto;
+}
+.hi { font-size: 30px; font-weight: 800; letter-spacing: -0.6px; margin-top: 8px; }
+.hi .spark { background: linear-gradient(120deg, var(--pink), var(--green)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.date { font-size: 14px; color: var(--muted); font-weight: 600; margin-top: 3px; }
+.apps { display: flex; flex-direction: column; gap: 16px; margin-top: 26px; }
+.app-card {
+  display: flex; align-items: center; gap: 16px; text-decoration: none; color: #fff;
+  border-radius: var(--radius); padding: 22px 20px; position: relative; overflow: hidden;
+  transition: transform 0.15s;
+}
+.app-card:active { transform: scale(0.97); }
+.app-card.lifts { background: linear-gradient(120deg, #ED5C86, #FF8E6E); box-shadow: 0 12px 30px rgba(237, 92, 134, 0.32); }
+.app-card.study { background: linear-gradient(120deg, #2E9E68, #7BC86C); box-shadow: 0 12px 30px rgba(46, 158, 104, 0.32); }
+.app-card .emoji {
+  width: 58px; height: 58px; border-radius: 18px; background: rgba(255,255,255,0.22);
+  display: grid; place-items: center; font-size: 29px; flex: none;
+}
+.app-card .txt { flex: 1; min-width: 0; }
+.app-card .name { font-size: 20px; font-weight: 800; }
+.app-card .sub { font-size: 13px; font-weight: 600; opacity: 0.92; margin-top: 2px; }
+.app-card .stat { font-size: 12px; font-weight: 700; margin-top: 8px; background: rgba(255,255,255,0.2); display: inline-block; padding: 4px 10px; border-radius: 999px; }
+.app-card .go { font-size: 22px; opacity: 0.85; flex: none; }
+.foot { text-align: center; font-size: 12.5px; color: var(--muted); font-weight: 600; margin-top: 34px; }
+.foot b { color: var(--pink); }
+</style>
 </head>
 <body>
-<div id="app" aria-live="polite"></div>
-<div id="toast" class="toast" hidden></div>
-<canvas id="confetti" class="confetti" hidden></canvas>
-<script src="./app.js"></script>
+<div class="hi">Hey <span class="spark">Nats</span> ✨</div>
+<div class="date" id="date"></div>
+<div class="apps">
+  <a class="app-card lifts" href="./lifts/">
+    <span class="emoji">💪</span>
+    <span class="txt">
+      <span class="name">Nats Lifts</span>
+      <div class="sub">week plan · workouts · PRs</div>
+      <div class="stat" id="lifts-stat" hidden></div>
+    </span>
+    <span class="go">→</span>
+  </a>
+  <a class="app-card study" href="./study/">
+    <span class="emoji">🌱</span>
+    <span class="txt">
+      <span class="name">Nats Study</span>
+      <div class="sub">focus timer · grow your garden</div>
+      <div class="stat" id="study-stat" hidden></div>
+    </span>
+    <span class="go">→</span>
+  </a>
+</div>
+<div class="foot">made with <b>💗</b> by Jade</div>
+<script>
+'use strict';
+const now = new Date();
+document.getElementById('date').textContent =
+  ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][now.getDay()] + ', ' +
+  now.getDate() + ' ' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][now.getMonth()];
+
+/* live mini-stats — both apps share this origin's localStorage */
+try {
+  const ses = JSON.parse(localStorage.getItem('nl_sessions') || '[]');
+  const mon = new Date(); mon.setHours(0,0,0,0); mon.setDate(mon.getDate() - ((mon.getDay()+6)%7));
+  const n = ses.filter(s => new Date(s.completed_at) >= mon).length;
+  if (n > 0) { const el = document.getElementById('lifts-stat'); el.textContent = n + ' workout' + (n===1?'':'s') + ' this week 🔥'; el.hidden = false; }
+} catch (e) {}
+try {
+  const d = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
+  const ses = JSON.parse(localStorage.getItem('ns_sessions') || '[]');
+  const min = ses.filter(s => s.logged_at === d).reduce((t,s) => t + (Number(s.minutes)||0), 0);
+  if (min > 0) {
+    const h = Math.floor(min/60), m = min%60;
+    const el = document.getElementById('study-stat');
+    el.textContent = (h ? h + 'h ' + (m? m+'m':'') : m + 'm') + ' studied today 🌿'; el.hidden = false;
+  }
+} catch (e) {}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+</script>
 </body>
 </html>

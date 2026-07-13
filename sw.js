@@ -1,8 +1,9 @@
-/* Nats Lifts service worker — offline shell cache.
-   Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v5';
-const CACHE = `nats-lifts-${VERSION}`;
-const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
+/* Nat's hub service worker — offline shell cache for the launcher page only.
+   The lifts/ and study/ apps register their own workers with narrower scopes,
+   which take precedence for their pages. Bump VERSION when the hub changes. */
+const VERSION = 'v1';
+const CACHE = `nats-hub-${VERSION}`;
+const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -16,8 +17,7 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return; // Supabase + fonts go straight to network
-  // network-first so app updates land quickly; cache is the offline fallback
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {
