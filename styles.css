@@ -201,7 +201,7 @@ a { color: var(--pink); text-decoration: none; }
 }
 .step:active { background: var(--pink); color: #fff; }
 .quicklog .step { width: 42px; font-size: 21px; }
-.prefill-hint { font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; margin: -6px 6px 16px; line-height: 1.4; }
+.prefill-hint { font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; margin: 14px 2px 0; line-height: 1.45; }
 
 /* ── exercise view ── */
 .pr-card {
@@ -271,6 +271,47 @@ a { color: var(--pink); text-decoration: none; }
 }
 .add-row input:focus { outline: none; border-color: var(--pink); }
 .add-row button { padding: 0 18px; border-radius: 14px; background: var(--grad); color: #fff; font-weight: 800; }
+
+/* ── template swap + library ── */
+.hint-line { font-size: 12.5px; font-weight: 500; color: var(--muted); margin: -6px 0 12px; line-height: 1.4; }
+.tmpl-row { display: flex; flex-wrap: wrap; gap: 9px; }
+.tmpl-chip {
+  padding: 10px 15px; border-radius: 999px; background: var(--grad-soft); color: #8A5A6C;
+  font-weight: 700; font-size: 14px; line-height: 1;
+}
+.tmpl-chip:active { background: var(--pink); color: #fff; }
+.lib-btn {
+  display: block; width: 100%; padding: 15px; border-radius: 16px; background: var(--grad); color: #fff;
+  font-size: 15.5px; font-weight: 800; box-shadow: 0 8px 20px rgba(237, 92, 134, 0.25); margin-bottom: 11px;
+}
+
+/* ── exercise picker ── */
+.pick-cat { margin-bottom: 18px; }
+.pick-cat-title { font-size: 14px; font-weight: 800; color: var(--ink); margin: 0 2px 9px; }
+.pick-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.pick-pill {
+  padding: 10px 14px; border-radius: 999px; background: var(--card); box-shadow: var(--shadow);
+  font-weight: 600; font-size: 13.5px; color: var(--ink); border: 2px solid transparent; line-height: 1.15;
+}
+.pick-pill.on { background: var(--grad); color: #fff; box-shadow: 0 6px 16px rgba(237, 92, 134, 0.28); font-weight: 700; }
+
+/* ── PIN lock ── */
+.lock { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 82vh; text-align: center; }
+.lock-heart { font-size: 34px; margin-bottom: 10px; }
+.lock-title { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; }
+.lock-title .heart { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lock-sub { font-size: 14px; font-weight: 600; color: var(--muted); margin-top: 8px; min-height: 20px; }
+.lock-sub.err { color: var(--pink); }
+.pin-dots { display: flex; gap: 16px; margin: 26px 0 30px; }
+.pin-dot { width: 15px; height: 15px; border-radius: 50%; border: 2.5px solid #E9C9D3; box-sizing: border-box; transition: all 0.15s; }
+.pin-dot.filled { background: var(--grad); border-color: transparent; transform: scale(1.12); }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 74px); gap: 16px; justify-content: center; }
+.pin-key {
+  width: 74px; height: 74px; border-radius: 50%; background: var(--card); box-shadow: var(--shadow);
+  font-size: 27px; font-weight: 700; color: var(--ink); display: grid; place-items: center;
+}
+.pin-key:active { background: var(--grad-soft); }
+.pin-key.ghost { background: transparent; box-shadow: none; pointer-events: none; }
 
 /* ── settings ── */
 .set-row {

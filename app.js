@@ -207,7 +207,12 @@ async function flush() {
       } else if (op.t === 'session') {
         await sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
       }
-      PENDING.shift(); save(LS.pending, PENDING);
+      // Remove THIS op by identity — not shift(). If a rapid savePlan() replaced the
+      // plan marker while we were pushing, `op` is no longer in PENDING, so we leave the
+      // newer marker for the loop to re-push (fixes a lost-update race on fast edits).
+      const idx = PENDING.indexOf(op);
+      if (idx >= 0) PENDING.splice(idx, 1);
+      save(LS.pending, PENDING);
     }
     save(LS.synced, new Date().toISOString());
     setSync('ok');
@@ -560,6 +565,94 @@ function chartSVG(logsDesc) {
   </svg>`;
 }
 
+/* ── exercise library (categorised) + day templates ── */
+const LIBRARY = [
+  { cat: '🍑 Glutes', items: ['Hip Thrusts', 'KAS Glute Bridges', 'Glute Bridges', 'Glute Extensions', 'Hip Abduction', 'Cable Kickbacks', 'Kick Backs', 'Sumo Squats', 'Bulgarian Split Squats', 'Step Ups', 'Romanian Deadlift'] },
+  { cat: '🦵 Quads & Legs', items: ['Barbell Squats', 'Leg Press', 'Leg Extensions', 'Walking Lunges', 'Reverse Lunges', 'Goblet Squats', 'Hack Squats', 'Smith Machine Squats', 'Calf Raises'] },
+  { cat: '🌙 Hamstrings', items: ['Hamstring Curls', 'Seated Leg Curls', 'Smith Machine RDL', 'Good Mornings', 'Stiff-Leg Deadlift'] },
+  { cat: '🪶 Back', items: ['Lat Pulldown', 'Seated Cable Row', 'Assisted Pull-Ups', 'Bent-Over Row', 'Single-Arm Row', 'Face Pulls', 'Back Extensions'] },
+  { cat: '💗 Chest', items: ['Chest Press', 'Incline Dumbbell Press', 'Push-Ups', 'Chest Fly', 'Cable Crossover'] },
+  { cat: '🫧 Shoulders', items: ['Shoulder Press', 'Lateral Raises', 'Front Raises', 'Rear Delt Fly', 'Arnold Press', 'Upright Row'] },
+  { cat: '💪 Arms', items: ['Bicep Curls', 'Hammer Curls', 'Cable Curls', 'Tricep Pushdowns', 'Overhead Tricep Extension', 'Dips'] },
+  { cat: '🔥 Abs & Core', items: ['Cable Crunches', 'Weighted Decline Sit-Ups', 'Russian Twists', 'Hanging Knee Raises', 'Weighted Plank', 'Leg Raises', 'Bicycle Crunches'] },
+  { cat: '🏃‍♀️ Cardio', items: ['StairMaster', 'Treadmill Incline Walk', 'Cycling', 'Rowing Machine', 'Elliptical'] },
+];
+const TEMPLATES = [
+  { name: 'Glutes', emoji: '🍑', focus: 'Glute Focus', minMin: 60, maxMin: 120, ex: ['Hip Thrusts', 'Glute Extensions', 'Hip Abduction', 'Smith Machine RDL', 'Bulgarian Split Squats', 'Step Ups', 'Kick Backs'] },
+  { name: 'Legs', emoji: '🦵', focus: 'Lower Body — Legs', minMin: 60, maxMin: 120, ex: ['Barbell Squats', 'Leg Press', 'Leg Extensions', 'Hamstring Curls', 'Walking Lunges', 'Calf Raises'] },
+  { name: 'Upper Body', emoji: '💪', focus: 'Upper Body — Pull & Push', minMin: 50, maxMin: 90, ex: ['Lat Pulldown', 'Seated Cable Row', 'Shoulder Press', 'Chest Press', 'Bicep Curls', 'Tricep Pushdowns', 'Lateral Raises'] },
+  { name: 'Abs & Cardio', emoji: '🔥', focus: 'Weighted Abs + Cardio', minMin: 40, maxMin: 70, ex: ['Cable Crunches', 'Weighted Decline Sit-Ups', 'Russian Twists', 'Hanging Knee Raises', 'Weighted Plank', 'StairMaster'] },
+  { name: 'Rest / Pick', emoji: '✨', focus: 'Your Pick', minMin: 30, maxMin: 60, ex: [] },
+];
+function uniqExId(d, name) { let id = slug(name), n = 2; while (d.exercises.some((e) => e.id === id)) id = slug(name) + '-' + n++; return id; }
+function applyTemplate(dayId, ti) {
+  const t = TEMPLATES[ti], d = getDay(dayId); if (!t || !d) return;
+  if (!confirm(`Swap ${d.label} to the "${t.name}" template?\nThis replaces its focus and exercises (your logged weight history stays safe).`)) return;
+  d.focus = t.focus; d.emoji = t.emoji; d.minMin = t.minMin; d.maxMin = t.maxMin;
+  const nd = { exercises: [] };
+  t.ex.forEach((n) => nd.exercises.push({ id: uniqExId(nd, n), name: n }));
+  d.exercises = nd.exercises;
+  savePlan(); toast(`${t.emoji} Swapped to ${t.name}`); render();
+}
+
+/* ── view: exercise picker ── */
+function viewPick(dayId) {
+  const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
+  const have = new Set(d.exercises.map((e) => e.name.toLowerCase()));
+  const cats = LIBRARY.map((c, ci) => `
+    <div class="pick-cat">
+      <div class="pick-cat-title">${esc(c.cat)}</div>
+      <div class="pick-grid">
+        ${c.items.map((n, ii) => { const on = have.has(n.toLowerCase()); return `<button class="pick-pill${on ? ' on' : ''}" onclick="pickToggle('${dayId}',${ci},${ii})">${on ? '✓ ' : '＋ '}${esc(n)}</button>`; }).join('')}
+      </div>
+    </div>`).join('');
+  return `${backRow('Add exercises', `${esc(d.label)} · ${d.exercises.length} picked`, `#edit/${dayId}`, `<button class="pill-btn" onclick="location.hash='#edit/${dayId}'">Done</button>`)}
+  <div class="day-note">Tap to add ➕ or remove ✓. New ones land at the end — reorder them on the Edit screen.</div>
+  ${cats}
+  <div class="card"><h3>Add your own</h3>
+    <div class="add-row"><input id="pick-custom" placeholder="Custom exercise name…" onkeydown="if(event.key==='Enter')pickCustom('${dayId}')"><button onclick="pickCustom('${dayId}')">Add</button></div>
+  </div>`;
+}
+function pickToggle(dayId, ci, ii) {
+  const name = LIBRARY[ci].items[ii]; const d = getDay(dayId); if (!d) return;
+  const idx = d.exercises.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
+  if (idx >= 0) d.exercises.splice(idx, 1);
+  else d.exercises.push({ id: uniqExId(d, name), name });
+  savePlan(); render();
+}
+function pickCustom(dayId) {
+  const d = getDay(dayId); const inp = $('#pick-custom'); const name = (inp.value || '').trim(); if (!name) return;
+  if (!d.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) d.exercises.push({ id: uniqExId(d, name), name });
+  savePlan(); render();
+  const again = $('#pick-custom'); if (again) again.focus();
+}
+
+/* ── PIN lock (casual privacy gate — not real security; PIN lives in client code) ── */
+let LOCKED = sessionStorage.getItem('nl_unlocked') !== '1';
+let pinEntry = '', pinErr = '';
+function renderLock() {
+  const dots = [0, 1, 2, 3].map((i) => `<span class="pin-dot${i < pinEntry.length ? ' filled' : ''}"></span>`).join('');
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫']
+    .map((k) => k === '' ? '<span class="pin-key ghost"></span>' : `<button class="pin-key" onclick="pinPress('${k}')">${k}</button>`).join('');
+  return `<div class="lock">
+    <div class="lock-heart">💪💗</div>
+    <div class="lock-title">Nats <span class="heart">Lifts</span></div>
+    <div class="lock-sub${pinErr ? ' err' : ''}">${pinErr || 'Enter your PIN'}</div>
+    <div class="pin-dots">${dots}</div>
+    <div class="pin-pad">${keys}</div>
+  </div>`;
+}
+function pinPress(k) {
+  pinErr = '';
+  if (k === '⌫') pinEntry = pinEntry.slice(0, -1);
+  else if (pinEntry.length < 4) pinEntry += k;
+  if (pinEntry.length === 4) {
+    if (pinEntry === '7247') { LOCKED = false; sessionStorage.setItem('nl_unlocked', '1'); pinEntry = ''; }
+    else { pinErr = 'Wrong PIN — try again'; pinEntry = ''; if (navigator.vibrate) navigator.vibrate(200); }
+  }
+  render();
+}
+
 /* ── view: edit day ── */
 function viewEdit(dayId) {
   const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
@@ -581,10 +674,16 @@ function viewEdit(dayId) {
         <input id="ef-max" type="number" inputmode="numeric" value="${d.maxMin}" onchange="editMeta('${d.id}')"></div>
     </div>
   </div>
+  <div class="card">
+    <h3>🔄 Swap to a template</h3>
+    <div class="hint-line">Instantly fill this day with a ready-made workout.</div>
+    <div class="tmpl-row">${TEMPLATES.map((t, i) => `<button class="tmpl-chip" onclick="applyTemplate('${d.id}',${i})">${t.emoji} ${esc(t.name)}</button>`).join('')}</div>
+  </div>
   <h3 style="font-size:15px;font-weight:800;margin:4px 2px 10px">Exercises (in order)</h3>
-  ${rows || '<div class="empty">No exercises yet — add your first below 👇</div>'}
+  ${rows || '<div class="empty">No exercises yet — add some from the library 👇</div>'}
+  <button class="lib-btn" onclick="location.hash='#pick/${d.id}'">＋ Add exercises from library</button>
   <div class="add-row">
-    <input id="ef-new" placeholder="Add an exercise…" onkeydown="if(event.key==='Enter')addEx('${d.id}')">
+    <input id="ef-new" placeholder="…or type a custom one" onkeydown="if(event.key==='Enter')addEx('${d.id}')">
     <button onclick="addEx('${d.id}')">Add</button>
   </div>`;
 }
@@ -640,9 +739,11 @@ function exportData() {
 }
 
 /* ── router ── */
+let lastRenderKey = null;
 function render() {
   if (sessionTick) { clearInterval(sessionTick); sessionTick = null; }
   const app = $('#app');
+  if (LOCKED) { app.innerHTML = renderLock(); lastRenderKey = '__lock'; return; }
   const h = location.hash.replace(/^#\/?/, '');
   const [route, a, b] = h.split('/');
   let html = '';
@@ -650,9 +751,14 @@ function render() {
   else if (route === 'session') html = viewSession(a);
   else if (route === 'ex') html = viewExercise(a, b);
   else if (route === 'edit') html = viewEdit(a);
+  else if (route === 'pick') html = viewPick(a);
   else if (route === 'settings') html = viewSettings();
   else html = viewHome();
-  if (html) { app.innerHTML = `<div class="fade-in">${html}</div>`; window.scrollTo(0, 0); }
+  if (html) {
+    app.innerHTML = `<div class="fade-in">${html}</div>`;
+    if (location.hash !== lastRenderKey) window.scrollTo(0, 0); // keep scroll on same-view re-renders (picker/session toggles)
+    lastRenderKey = location.hash;
+  }
   if (route === 'session' && ACTIVE) {
     const tickFn = () => {
       const el = $('#sess-timer'); if (!el || !ACTIVE) return;
@@ -664,7 +770,7 @@ function render() {
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, toggleRest, finishSession, fullLog, delLog, editMeta, addEx, removeEx, moveEx, exportData, bump });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, toggleRest, finishSession, fullLog, delLog, editMeta, addEx, removeEx, moveEx, exportData, bump, applyTemplate, pickToggle, pickCustom, pinPress });
 
 /* ── boot ── */
 (async function boot() {
