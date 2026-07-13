@@ -456,7 +456,7 @@ setInterval(() => {
     const stage = $('#f-tree');
     if (stage) stage.innerHTML = treeSVG(subj, liveMin) + `<div class="tier-chip">${tierFor(liveMin).emoji} ${esc(tierFor(liveMin).name)}</div>`;
   }
-  if (ACTIVE.running && !document.hidden && Date.now() - DIM_LAST > 90000) showDim();
+  if (ACTIVE.running && !document.hidden && Date.now() - DIM_LAST > 30000) showDim();
 }, 1000);
 
 /* ── views ── */
