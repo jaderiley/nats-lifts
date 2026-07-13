@@ -71,6 +71,7 @@ a { color: var(--pink); text-decoration: none; }
 }
 .hero .hi { font-size: 20px; font-weight: 800; }
 .hero .date { font-size: 13px; opacity: 0.9; margin-top: 2px; font-weight: 500; }
+.hero .msg { font-size: 13.5px; font-weight: 600; margin-top: 10px; opacity: 0.96; line-height: 1.35; }
 .hero .stats { display: flex; gap: 18px; margin-top: 16px; }
 .hero .stat { flex: 1; }
 .hero .stat b { display: block; font-size: 22px; font-weight: 800; line-height: 1; }
@@ -79,6 +80,19 @@ a { color: var(--pink); text-decoration: none; }
 .weekbar .lbl { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
 .bar { height: 10px; border-radius: 999px; background: rgba(255,255,255,0.28); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 999px; background: #fff; transition: width 0.6s cubic-bezier(.2,.8,.2,1); }
+
+/* ── monthly recap ── */
+.recap {
+  background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 16px 18px; margin-bottom: 20px;
+}
+.recap-title { font-size: 14px; font-weight: 800; color: var(--ink); margin-bottom: 12px; }
+.recap-stats { display: flex; gap: 10px; }
+.recap-stats > div { flex: 1; text-align: center; background: var(--grad-soft); border-radius: 15px; padding: 11px 6px; }
+.recap-stats b { display: block; font-size: 20px; font-weight: 800; line-height: 1.1; color: var(--pink); }
+.recap-stats span { font-size: 11px; font-weight: 600; color: var(--muted); }
+.recap-vol { margin-top: 12px; font-size: 13.5px; font-weight: 600; color: #8A5A6C; text-align: center; line-height: 1.4; }
+.recap-vol b { color: var(--pink); font-weight: 800; }
 
 /* ── day cards ── */
 .day-card {
@@ -157,17 +171,37 @@ a { color: var(--pink); text-decoration: none; }
   display: block; width: 100%; padding: 16px; border-radius: 18px; background: var(--ink);
   color: #fff; font-size: 16px; font-weight: 800; margin-top: 16px;
 }
+.sess-item { margin-bottom: 6px; }
+.cue { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 3px 4px 0 62px; }
+.cue b { color: var(--pink); font-weight: 800; }
+.ql-toggle { text-align: right; margin: 4px 4px 10px; }
+.ql-toggle button { font-size: 12px; font-weight: 700; color: var(--pink); }
 .quicklog {
-  display: flex; gap: 8px; margin: -4px 0 10px; padding: 0 4px;
+  display: flex; gap: 7px; margin: 6px 0 4px; padding: 0 4px; align-items: stretch;
 }
 .quicklog input {
   flex: 1; min-width: 0; padding: 11px 12px; border-radius: 13px; border: 2px solid var(--line);
-  background: var(--card); font-weight: 600; font-size: 15px;
+  background: var(--card); font-weight: 700; font-size: 16px; text-align: center;
 }
 .quicklog input:focus { outline: none; border-color: var(--pink); }
 .quicklog .save {
-  padding: 0 18px; border-radius: 13px; background: var(--grad); color: #fff; font-weight: 800;
+  padding: 0 16px; border-radius: 13px; background: var(--grad); color: #fff; font-weight: 800;
 }
+
+/* ── weight stepper (− input +) ── */
+.stepper { display: flex; gap: 8px; align-items: stretch; }
+.stepper input {
+  flex: 1; min-width: 0; padding: 13px 14px; border-radius: 14px; border: 2px solid var(--line);
+  background: #FFFDFD; font-weight: 800; font-size: 18px; width: 100%; text-align: center;
+}
+.stepper input:focus { outline: none; border-color: var(--pink); }
+.step {
+  width: 48px; flex: none; border-radius: 14px; background: var(--grad-soft); color: var(--pink);
+  font-size: 24px; font-weight: 800; display: grid; place-items: center; line-height: 1;
+}
+.step:active { background: var(--pink); color: #fff; }
+.quicklog .step { width: 42px; font-size: 21px; }
+.prefill-hint { font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; margin: -6px 6px 16px; line-height: 1.4; }
 
 /* ── exercise view ── */
 .pr-card {

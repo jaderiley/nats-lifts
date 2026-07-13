@@ -95,6 +95,61 @@ function weekStreak() {
   }
   return streak;
 }
+function lastLog(exId) { const ls = logsFor(exId); return ls.length ? ls[0] : null; }
+function inThisMonth(iso) {
+  const now = new Date(); const s = String(iso);
+  return Number(s.slice(0, 4)) === now.getFullYear() && Number(s.slice(5, 7)) === now.getMonth() + 1;
+}
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function monthlyRecap() {
+  const now = new Date();
+  const monthLogs = LOGS.filter((l) => inThisMonth(l.logged_at));
+  const monthSessions = SESSIONS.filter((s) => inThisMonth(s.completed_at));
+  const volume = Math.round(monthLogs.reduce((sum, l) => sum + (Number(l.weight) || 0), 0));
+  // new PRs this month = entries that set a new all-time best for their exercise
+  const sorted = LOGS.slice().sort((a, b) => (a.logged_at + (a.created_at || '')).localeCompare(b.logged_at + (b.created_at || '')));
+  const bestSoFar = {}; let prs = 0;
+  sorted.forEach((l) => {
+    const w = Number(l.weight); const prev = bestSoFar[l.exercise_id];
+    const isNewBest = (prev === undefined || w > prev) && w > 0;
+    if (prev === undefined || w > prev) bestSoFar[l.exercise_id] = w;
+    if (isNewBest && inThisMonth(l.logged_at)) prs++;
+  });
+  const dayCount = {};
+  monthSessions.forEach((s) => { dayCount[s.day_id] = (dayCount[s.day_id] || 0) + 1; });
+  let favDay = null, favN = 0;
+  for (const id in dayCount) if (dayCount[id] > favN) { favN = dayCount[id]; favDay = id; }
+  return { monthName: MONTH_NAMES[now.getMonth()], workouts: monthSessions.length, prs, volume, favDay,
+    hasData: monthSessions.length > 0 || monthLogs.length > 0 };
+}
+function funComparison(kg) {
+  const items = [[6000, 'elephant', '🐘'], [2300, 'rhino', '🦏'], [1500, 'hippo', '🦛'], [500, 'horse', '🐎'],
+    [450, 'grand piano', '🎹'], [190, 'lion', '🦁'], [90, 'baby panda', '🐼'], [25, 'bulldog', '🐶'], [4, 'house cat', '🐱']];
+  for (const [w, label, emoji] of items) {
+    if (kg >= w) { const n = Math.round(kg / w); return `that's ~${n} ${label}${n > 1 ? 's' : ''} ${emoji}`; }
+  }
+  return kg > 0 ? 'every kg counts 💪' : '';
+}
+const HOME_MESSAGES = [
+  'Proud of you, Nats 💗 — Jade', 'Every rep is future-you saying thank you 💪',
+  'Strong is the goal — but you\'re already there ✨', 'Go get that pump 🍑',
+  'Consistency is your superpower 🔥', 'You vs you. Beat yesterday 📈',
+  'Small progress is still progress 💗', 'Show up for yourself today 🌸',
+  'Jade believes in you — now go lift 😘', 'Discipline looks good on you ✨',
+  'One more than last time 💪', 'Your glutes called — they\'re ready 🍑',
+  'Make today count, gorgeous 💗', 'Progress over perfection, always 🌷',
+];
+function homeMessage() {
+  const now = new Date();
+  const dayOfYear = Math.floor((now - new Date(now.getFullYear(), 0, 0)) / 864e5);
+  return HOME_MESSAGES[dayOfYear % HOME_MESSAGES.length];
+}
+function bump(id, delta) {
+  const el = document.getElementById(id); if (!el) return;
+  let v = parseW(el.value); if (!Number.isFinite(v)) v = 0;
+  v = Math.max(0, Math.round((v + delta) * 100) / 100);
+  el.value = String(v); // no focus() — steppers exist to avoid the keyboard
+}
 
 /* ── mutations (always local-first, then queued for sync) ── */
 function savePlan() {
@@ -284,10 +339,26 @@ function viewHome() {
     </button>`;
   }).join('');
 
+  const r = monthlyRecap();
+  const favEmoji = r.favDay ? (getDay(r.favDay) || {}).emoji || '—' : '—';
+  const favLabel = r.favDay ? (getDay(r.favDay) || {}).short || '' : 'none yet';
+  const comparison = funComparison(r.volume);
+  const recapCard = r.hasData ? `
+  <div class="recap fade-in">
+    <div class="recap-title">🗓️ ${r.monthName} so far</div>
+    <div class="recap-stats">
+      <div><b>${r.workouts}</b><span>workouts</span></div>
+      <div><b>${r.prs}</b><span>new PRs 🏆</span></div>
+      <div><b>${favEmoji}</b><span>fav day · ${esc(favLabel)}</span></div>
+    </div>
+    ${r.volume > 0 ? `<div class="recap-vol">🏋️ You've moved <b>${r.volume.toLocaleString()} kg</b> this month${comparison ? ` — ${comparison}` : ''}</div>` : ''}
+  </div>` : '';
+
   return `${header()}
   <div class="hero fade-in">
     <div class="hi">Hey Nats 💗</div>
     <div class="date">${dateStr}</div>
+    <div class="msg">${esc(homeMessage())}</div>
     <div class="stats">
       <div class="stat"><b>${SESSIONS.length}</b><span>workouts done</span></div>
       <div class="stat"><b>${streak}</b><span>week streak 🔥</span></div>
@@ -298,6 +369,7 @@ function viewHome() {
       <div class="bar"><i style="width:${Math.min(100, (doneCount / 6) * 100)}%"></i></div>
     </div>
   </div>
+  ${recapCard}
   ${cards}`;
 }
 
@@ -332,17 +404,22 @@ function viewSession(dayId) {
   const doneSet = new Set(ACTIVE.done);
   const rows = d.exercises.map((e, i) => {
     const isDone = doneSet.has(e.id);
-    return `<div>
+    const last = lastLog(e.id);
+    const cue = last ? `Last: <b>${fmtW(last.weight)}</b> — beat it 💪` : 'First time — set the bar ✨';
+    const prefill = last ? Number(last.weight) : '';
+    return `<div class="sess-item">
       <button class="ex-row${isDone ? ' done-ex' : ''}" onclick="toggleDone('${e.id}')">
         <span class="check">✓</span>
         <span class="name">${esc(e.name)}</span>
-        ${lastBadge(e.id)}
       </button>
+      <div class="cue">${cue}</div>
       <div class="quicklog" id="ql-${e.id}" style="display:none">
-        <input type="text" inputmode="decimal" placeholder="Weight kg (0 = bodyweight)" id="qlw-${e.id}">
+        <button type="button" class="step" onclick="bump('qlw-${e.id}',-2.5)" aria-label="minus 2.5">−</button>
+        <input type="text" inputmode="decimal" placeholder="kg" id="qlw-${e.id}" value="${prefill}">
+        <button type="button" class="step" onclick="bump('qlw-${e.id}',2.5)" aria-label="plus 2.5">+</button>
         <button class="save" onclick="quickLog('${e.id}')">Log</button>
       </div>
-      <div style="text-align:right;margin:-4px 4px 10px"><button style="font-size:12px;font-weight:700;color:var(--pink)" onclick="toggleQuick('${e.id}')">⚖ log weight</button></div>
+      <div class="ql-toggle"><button onclick="toggleQuick('${e.id}')">⚖ log weight</button></div>
     </div>`;
   }).join('');
   return `${backRow(`${d.emoji} ${esc(d.focus)}`, 'Workout in progress', `#day/${dayId}`)}
@@ -410,6 +487,8 @@ function viewExercise(dayId, exId) {
   if (!d || !e) { location.hash = dayId ? `#day/${dayId}` : ''; return ''; }
   const ls = logsFor(exId);
   const best = bestLog(exId);
+  const last = ls.length ? ls[0] : null;
+  const prefill = last ? Number(last.weight) : '';
   const hist = ls.map((l) => `
     <div class="hist-row">
       <span class="d">${fmtDate(l.logged_at)}</span>
@@ -422,10 +501,17 @@ function viewExercise(dayId, exId) {
   <div class="card">
     <h3>Log today's lift</h3>
     <div class="log-form">
-      <div class="field full"><label>Weight (kg) · 0 = bodyweight</label><input type="text" inputmode="decimal" id="lw" placeholder="36"></div>
+      <div class="field full"><label>Weight (kg) · 0 = bodyweight</label>
+        <div class="stepper">
+          <button type="button" class="step" onclick="bump('lw',-2.5)" aria-label="minus 2.5">−</button>
+          <input type="text" inputmode="decimal" id="lw" placeholder="36" value="${prefill}">
+          <button type="button" class="step" onclick="bump('lw',2.5)" aria-label="plus 2.5">+</button>
+        </div>
+      </div>
       <div class="field full"><label>Date</label><input type="date" id="ld" value="${todayISO()}"></div>
       <button class="log-save" onclick="fullLog('${d.id}','${e.id}')">Save lift ✨</button>
     </div>
+    ${last ? `<div class="prefill-hint">Pre-filled with your last lift — tap ✨ to repeat, or nudge it up 📈</div>` : ''}
   </div>
   ${ls.length > 1 ? `<div class="card"><h3>Progress 📈</h3><div class="chart-wrap">${chartSVG(ls)}</div></div>` : ''}
   <div class="card">
@@ -578,7 +664,7 @@ function render() {
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, toggleRest, finishSession, fullLog, delLog, editMeta, addEx, removeEx, moveEx, exportData });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, toggleRest, finishSession, fullLog, delLog, editMeta, addEx, removeEx, moveEx, exportData, bump });
 
 /* ── boot ── */
 (async function boot() {
