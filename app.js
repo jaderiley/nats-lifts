@@ -85,6 +85,7 @@ function sessionsThisWeek() {
   return SESSIONS.filter((s) => new Date(s.completed_at) >= mon);
 }
 function dayDoneThisWeek(dayId) { return sessionsThisWeek().some((s) => s.day_id === dayId); }
+function thisWeekSession(dayId) { return sessionsThisWeek().find((s) => s.day_id === dayId) || null; }
 function weekStreak() {
   let streak = 0; const weekMs = 7 * 864e5; let mon = mondayOf(new Date());
   const hasWeek = (start) => SESSIONS.some((s) => { const t = new Date(s.completed_at); return t >= start && t < new Date(+start + weekMs); });
@@ -171,12 +172,17 @@ function deleteLog(id) {
   PENDING = PENDING.filter((p) => !(p.t === 'log' && p.row.id === id)).concat([{ t: 'dellog', id }]);
   persistAll(); flush();
 }
-function addSession(dayId, startedAt, done) {
-  const row = { id: uuid(), day_id: dayId, completed_at: new Date().toISOString(), duration_min: Math.max(1, Math.round((Date.now() - startedAt) / 60000)), exercises_done: done };
+function addSession(dayId, done) {
+  const row = { id: uuid(), day_id: dayId, completed_at: new Date().toISOString(), duration_min: null, exercises_done: done };
   SESSIONS.push(row);
   PENDING.push({ t: 'session', row });
   persistAll(); flush();
   return row;
+}
+function deleteSession(id) {
+  SESSIONS = SESSIONS.filter((s) => s.id !== id);
+  PENDING = PENDING.filter((p) => !(p.t === 'session' && p.row.id === id)).concat([{ t: 'delsession', id }]);
+  persistAll(); flush();
 }
 
 /* ── sync engine (Supabase PostgREST, no SDK) ── */
@@ -204,6 +210,8 @@ async function flush() {
         await sb('logs', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
       } else if (op.t === 'dellog') {
         await sb(`logs?id=eq.${op.id}`, { method: 'DELETE' });
+      } else if (op.t === 'delsession') {
+        await sb(`sessions?id=eq.${op.id}`, { method: 'DELETE' });
       } else if (op.t === 'session') {
         await sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
       }
@@ -234,12 +242,14 @@ async function pull() {
       const remote = planRows[0];
       if (!PLAN || (remote.updated_at || '') > (PLAN.updatedAt || '')) { PLAN = remote.data; save(LS.plan, PLAN); }
     }
-    // logs/sessions: union by id, minus queued deletes
-    const delIds = new Set(PENDING.filter((p) => p.t === 'dellog').map((p) => p.id));
+    // logs/sessions: cloud is authoritative; keep local items ONLY if still pending
+    // (unsynced adds) so a delete on one device propagates here instead of resurrecting.
+    const delIds = new Set(PENDING.filter((p) => p.t === 'dellog' || p.t === 'delsession').map((p) => p.id));
+    const pendingAddIds = new Set(PENDING.filter((p) => p.t === 'log' || p.t === 'session').map((p) => p.row.id));
     const merge = (local, remote) => {
       const map = new Map();
       (remote || []).forEach((r) => map.set(r.id, r));
-      local.forEach((r) => { if (!map.has(r.id)) map.set(r.id, r); });
+      local.forEach((r) => { if (!map.has(r.id) && pendingAddIds.has(r.id)) map.set(r.id, r); });
       return [...map.values()].filter((r) => !delIds.has(r.id));
     };
     LOGS = merge(LOGS, logRows);
@@ -389,10 +399,16 @@ function viewDay(dayId) {
       ${lastBadge(e.id)}
       <span class="chev">›</span>
     </button>`).join('');
+  const doneSess = thisWeekSession(dayId);
   return `${backRow(`${d.emoji} ${esc(d.focus)}`, `${esc(d.label)} · ${meta}`, '#', `<button class="pill-btn" onclick="location.hash='#edit/${d.id}'">✏️ Edit</button>`)}
+  ${doneSess ? `<div class="done-banner">✅ Done this week<button onclick="undoWorkout('${doneSess.id}')">Undo</button></div>` : ''}
   ${d.note ? `<div class="day-note">${esc(d.note)}</div>` : ''}
   ${d.exercises.length ? `<button class="start-btn" onclick="startSession('${d.id}')">Start workout 💪</button>${rows}` :
     `<div class="empty">No exercises here yet.<br>Tap <b>✏️ Edit</b> to add some!</div>`}`;
+}
+function undoWorkout(id) {
+  if (!confirm('Remove this week\'s logged workout for this day?\n(your weight history stays saved)')) return;
+  deleteSession(id); toast('Workout removed'); render();
 }
 
 /* ── session mode ── */
@@ -401,8 +417,6 @@ function startSession(dayId) {
   save(LS.active, ACTIVE);
   location.hash = `#session/${dayId}`;
 }
-let sessionTick = null, restTimer = null, restLeft = 0;
-
 function viewSession(dayId) {
   const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
   if (!ACTIVE || ACTIVE.dayId !== dayId) { ACTIVE = { dayId, startedAt: Date.now(), done: [] }; save(LS.active, ACTIVE); }
@@ -427,14 +441,17 @@ function viewSession(dayId) {
       <div class="ql-toggle"><button onclick="toggleQuick('${e.id}')">⚖ log weight</button></div>
     </div>`;
   }).join('');
+  const total = d.exercises.length;
+  const done = ACTIVE.done.length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
   return `${backRow(`${d.emoji} ${esc(d.focus)}`, 'Workout in progress', `#day/${dayId}`)}
   <div class="session-bar">
     <div class="row1">
-      <span class="timer" id="sess-timer">0:00</span>
-      <button class="rest-btn" id="rest-btn" onclick="toggleRest()">Rest 90s</button>
-      <span class="count">${ACTIVE.done.length}/${d.exercises.length} done</span>
+      <span class="count-big"><b>${done}</b> of <b>${total}</b> done</span>
+      <span class="count-pct">${pct}%</span>
     </div>
-    <div class="bar track"><i id="sess-bar" style="width:${d.exercises.length ? (ACTIVE.done.length / d.exercises.length) * 100 : 0}%"></i></div>
+    <div class="bar track big"><i id="sess-bar" style="width:${pct}%"></i></div>
+    ${done === total && total > 0 ? '<div class="all-done">All done — smash that finish button 🎉</div>' : ''}
   </div>
   ${rows}
   <button class="finish-btn" onclick="finishSession()">Finish workout 🏁</button>`;
@@ -459,30 +476,13 @@ function quickLog(exId) {
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
   render();
 }
-function toggleRest() {
-  const btn = $('#rest-btn'); if (!btn) return;
-  if (restTimer) { clearInterval(restTimer); restTimer = null; btn.textContent = 'Rest 90s'; btn.classList.remove('running'); return; }
-  restLeft = 90; btn.classList.add('running');
-  const show = () => { btn.textContent = `Rest ${Math.floor(restLeft / 60)}:${String(restLeft % 60).padStart(2, '0')}`; };
-  show();
-  restTimer = setInterval(() => {
-    restLeft--;
-    if (restLeft <= 0) {
-      clearInterval(restTimer); restTimer = null;
-      const b = $('#rest-btn'); if (b) { b.textContent = 'Rest 90s'; b.classList.remove('running'); }
-      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-      toast('Rest over — go girl! 💪');
-    } else { const b = $('#rest-btn'); if (b) show(); }
-  }, 1000);
-}
 function finishSession() {
   if (!ACTIVE) { location.hash = ''; return; }
   const d = getDay(ACTIVE.dayId);
-  const row = addSession(ACTIVE.dayId, ACTIVE.startedAt, ACTIVE.done.length);
+  const row = addSession(ACTIVE.dayId, ACTIVE.done.length);
   ACTIVE = null; localStorage.removeItem(LS.active);
-  if (restTimer) { clearInterval(restTimer); restTimer = null; }
   confetti();
-  toast(`${d ? d.emoji + ' ' : ''}Crushed it — ${row.exercises_done} exercises in ${row.duration_min} min!`);
+  toast(`${d ? d.emoji + ' ' : ''}Crushed it — ${row.exercises_done} exercise${row.exercises_done === 1 ? '' : 's'} done!`);
   location.hash = '';
 }
 
@@ -658,7 +658,7 @@ function viewEdit(dayId) {
   const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
   const rows = d.exercises.map((e, i) => `
     <div class="edit-ex-row">
-      <span class="name">${esc(e.name)}</span>
+      <input class="edit-ex-name" value="${esc(e.name)}" onchange="renameEx('${d.id}',${i},this.value)" aria-label="Exercise name">
       <button class="mini-btn" onclick="moveEx('${d.id}',${i},-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
       <button class="mini-btn" onclick="moveEx('${d.id}',${i},1)" ${i === d.exercises.length - 1 ? 'disabled' : ''}>↓</button>
       <button class="mini-btn danger" onclick="removeEx('${d.id}',${i})">✕</button>
@@ -704,6 +704,13 @@ function addEx(dayId) {
   savePlan(); render();
   const again = $('#ef-new'); if (again) again.focus();
 }
+function renameEx(dayId, i, val) {
+  const d = getDay(dayId); if (!d || !d.exercises[i]) return;
+  const name = (val || '').trim();
+  if (!name) { render(); return; } // empty -> revert to previous
+  d.exercises[i].name = name; // keep the id so logged history stays linked
+  savePlan(); toast('Saved ✓');
+}
 function removeEx(dayId, i) {
   const d = getDay(dayId);
   if (!confirm(`Remove "${d.exercises[i].name}" from ${d.label}? (its logged history stays saved)`)) return;
@@ -741,7 +748,6 @@ function exportData() {
 /* ── router ── */
 let lastRenderKey = null;
 function render() {
-  if (sessionTick) { clearInterval(sessionTick); sessionTick = null; }
   const app = $('#app');
   if (LOCKED) { app.innerHTML = renderLock(); lastRenderKey = '__lock'; return; }
   const h = location.hash.replace(/^#\/?/, '');
@@ -759,18 +765,10 @@ function render() {
     if (location.hash !== lastRenderKey) window.scrollTo(0, 0); // keep scroll on same-view re-renders (picker/session toggles)
     lastRenderKey = location.hash;
   }
-  if (route === 'session' && ACTIVE) {
-    const tickFn = () => {
-      const el = $('#sess-timer'); if (!el || !ACTIVE) return;
-      const s = Math.floor((Date.now() - ACTIVE.startedAt) / 1000);
-      el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    };
-    tickFn(); sessionTick = setInterval(tickFn, 1000);
-  }
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, toggleRest, finishSession, fullLog, delLog, editMeta, addEx, removeEx, moveEx, exportData, bump, applyTemplate, pickToggle, pickCustom, pinPress });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, finishSession, fullLog, delLog, editMeta, addEx, renameEx, removeEx, moveEx, exportData, bump, applyTemplate, pickToggle, pickCustom, pinPress, undoWorkout });
 
 /* ── boot ── */
 (async function boot() {

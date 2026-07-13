@@ -117,6 +117,17 @@ a { color: var(--pink); text-decoration: none; }
 }
 .chev { color: #DCC5CE; font-size: 18px; flex: none; }
 
+/* ── done banner (undo a logged workout) ── */
+.done-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: #EAF7F0; color: var(--green); border-radius: 16px; padding: 12px 16px;
+  font-size: 14px; font-weight: 700; margin-bottom: 16px;
+}
+.done-banner button {
+  padding: 7px 15px; border-radius: 999px; background: #fff; color: var(--pink);
+  font-weight: 800; font-size: 13px; box-shadow: var(--shadow);
+}
+
 /* ── day view ── */
 .start-btn {
   display: block; width: 100%; padding: 17px; border-radius: 18px; background: var(--grad);
@@ -150,16 +161,14 @@ a { color: var(--pink); text-decoration: none; }
   position: sticky; top: 10px; z-index: 5; background: var(--card); border-radius: 18px;
   box-shadow: var(--shadow); padding: 13px 16px; margin-bottom: 16px;
 }
-.session-bar .row1 { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; }
-.session-bar .timer { font-weight: 800; font-size: 17px; font-variant-numeric: tabular-nums; }
-.session-bar .count { font-size: 13px; color: var(--muted); font-weight: 600; }
+.session-bar .row1 { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+.count-big { font-size: 16px; font-weight: 600; color: var(--ink); }
+.count-big b { font-weight: 800; color: var(--pink); font-size: 18px; }
+.count-pct { font-size: 15px; font-weight: 800; color: var(--pink); }
 .bar.track { background: var(--line); }
+.bar.track.big { height: 16px; }
 .bar.track > i { background: var(--grad); }
-.rest-btn {
-  padding: 7px 13px; border-radius: 999px; background: var(--grad-soft); color: var(--pink);
-  font-weight: 700; font-size: 13px;
-}
-.rest-btn.running { background: var(--pink); color: #fff; }
+.all-done { margin-top: 10px; text-align: center; font-size: 13px; font-weight: 700; color: var(--green); }
 .check {
   width: 34px; height: 34px; border-radius: 50%; border: 2.5px solid #EFD5DD;
   display: grid; place-items: center; font-size: 16px; color: transparent; flex: none;
@@ -258,6 +267,11 @@ a { color: var(--pink); text-decoration: none; }
   box-shadow: var(--shadow); padding: 10px 12px; margin-bottom: 9px;
 }
 .edit-ex-row .name { flex: 1; font-weight: 600; font-size: 14.5px; min-width: 0; }
+.edit-ex-name {
+  flex: 1; min-width: 0; padding: 9px 11px; border-radius: 11px; border: 2px solid var(--line);
+  background: #FFFDFD; font-weight: 600; font-size: 14.5px;
+}
+.edit-ex-name:focus { outline: none; border-color: var(--pink); }
 .mini-btn {
   width: 34px; height: 34px; border-radius: 11px; background: var(--grad-soft); color: var(--pink);
   font-size: 14px; font-weight: 800; display: grid; place-items: center; flex: none;
