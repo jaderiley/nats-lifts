@@ -11,10 +11,11 @@ const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending:
 
 /* ── default plan (Monday is Nats' real list; Tue–Fri are sensible
       starters — everything is editable in the app) ── */
+const EPOCH = '1970-01-01T00:00:00.000Z'; // a freshly-seeded default must LOSE to any real remote plan
 function defaultPlan() {
   const ex = (names) => names.map((n) => ({ id: slug(n), name: n }));
   return {
-    updatedAt: new Date().toISOString(),
+    updatedAt: EPOCH,
     days: [
       { id: 'mon', label: 'Monday', short: 'Mon', emoji: '🍑', focus: 'Glute Focus', minMin: 60, maxMin: 150,
         exercises: ex(['Hip Thrusts & KAS Glute Bridges', 'Glute Extensions', 'Hip Abduction ×3', 'Smith Machine RDL',
@@ -31,12 +32,27 @@ function defaultPlan() {
       { id: 'fri', label: 'Friday', short: 'Fri', emoji: '⚡', focus: 'Glutes / Legs', minMin: 60, maxMin: 120,
         exercises: ex(['Hip Thrusts', 'Sumo Squats', 'Romanian Deadlifts', 'Hip Abduction', 'Walking Lunges',
           'Glute Kickbacks', 'Hamstring Curls']) },
-      { id: 'wknd', label: 'Saturday / Sunday', short: 'Sat/Sun', emoji: '✨', focus: 'Your Pick', minMin: 45, maxMin: 90,
-        note: 'Whichever day works this weekend 💗 Tap Edit to set a focus and add exercises.',
-        exercises: [] },
+      { id: 'sat', label: 'Saturday', short: 'Sat', emoji: '✨', focus: 'Your Pick', minMin: 45, maxMin: 90,
+        note: 'Set a focus and add exercises 💗', exercises: [] },
+      { id: 'sun', label: 'Sunday', short: 'Sun', emoji: '🌿', focus: 'Rest / Your Pick', minMin: 45, maxMin: 90,
+        note: 'Rest day, or a bonus session — your call 💗', exercises: [] },
     ],
+    templates: [], // Nats' own saved templates (built-ins live in TEMPLATES)
   };
 }
+
+/* Which curated emojis show in the day emoji picker */
+const DAY_EMOJIS = ['🍑', '🦵', '💪', '🔥', '⚡', '✨', '🏋️', '🏃‍♀️', '🌸', '🌿', '💗', '🫀', '🥇', '🌙', '☀️', '💎', '🧘‍♀️', '🦶'];
+
+/* Cardio / non-weight exercises are logged as time + steps → pace (steps/min). */
+function looksCardio(name) { return /stair|treadmill|elliptical|cycl|spin bike|rowing machine|stepper|jog|\brun\b/i.test(String(name)); }
+const isCardioEx = (e) => e && e.kind === 'cardio';
+function cardioOf(l) {
+  try { const o = JSON.parse(l.note); if (o && (o.min != null || o.steps != null)) { const min = Number(o.min) || 0, steps = Number(o.steps) || 0; return { min, steps, pace: min ? steps / min : 0 }; } } catch { }
+  return null;
+}
+const fmtPace = (p) => Math.round(p) + ' spm';
+const fmtDur = (m) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`);
 
 /* ── tiny helpers ── */
 const $ = (sel) => document.querySelector(sel);
@@ -79,6 +95,12 @@ function logsFor(exId) {
 function bestLog(exId) {
   const ls = logsFor(exId); if (!ls.length) return null;
   return ls.reduce((m, l) => (Number(l.weight) > Number(m.weight) ? l : m), ls[0]);
+}
+// cardio logs carry {min,steps} in note; "best" = fastest pace (steps/min)
+function cardioLogs(exId) { return logsFor(exId).map((l) => ({ l, c: cardioOf(l) })).filter((x) => x.c); }
+function bestCardio(exId) {
+  const cs = cardioLogs(exId); if (!cs.length) return null;
+  return cs.reduce((m, x) => (x.c.pace > m.c.pace ? x : m), cs[0]);
 }
 function sessionsThisWeek() {
   const mon = mondayOf(new Date());
@@ -167,6 +189,15 @@ function addLog(exId, weight, reps, dateISO) {
   persistAll(); flush();
   return !prevBest || Number(weight) > Number(prevBest.weight); // is PR?
 }
+function addCardioLog(exId, minutes, steps, dateISO) {
+  const row = { id: uuid(), exercise_id: exId, logged_at: dateISO, weight: null, reps: null, sets: null, note: JSON.stringify({ min: minutes, steps }), created_at: new Date().toISOString() };
+  const prevBest = bestCardio(exId);
+  LOGS.push(row);
+  PENDING.push({ t: 'log', row });
+  persistAll(); flush();
+  const pace = minutes ? steps / minutes : 0;
+  return !prevBest || pace > prevBest.c.pace; // faster pace = PR
+}
 function deleteLog(id) {
   LOGS = LOGS.filter((l) => l.id !== id);
   PENDING = PENDING.filter((p) => !(p.t === 'log' && p.row.id === id)).concat([{ t: 'dellog', id }]);
@@ -229,6 +260,7 @@ async function flush() {
   } finally { flushing = false; }
 }
 
+let PULL_OK = false, REMOTE_PLAN_SEEN = false;
 async function pull() {
   try {
     const [planRows, logRows, sesRows] = await Promise.all([
@@ -236,6 +268,7 @@ async function pull() {
       sb('logs?select=*'),
       sb('sessions?select=*'),
     ]);
+    if (planRows && planRows.length) REMOTE_PLAN_SEEN = true;
     // plan: newest wins (unless a local change is still queued)
     const planQueued = PENDING.some((p) => p.t === 'plan');
     if (planRows && planRows.length && !planQueued) {
@@ -256,6 +289,7 @@ async function pull() {
     SESSIONS = merge(SESSIONS, sesRows);
     persistAll();
     save(LS.synced, new Date().toISOString());
+    PULL_OK = true;
     setSync(PENDING.length ? 'pending' : 'ok');
   } catch {
     setSync(navigator.onLine ? 'pending' : 'offline');
@@ -315,8 +349,16 @@ function backRow(title, sub, backHash, extraBtn = '') {
     ${extraBtn}
   </div>`;
 }
-function lastBadge(exId) {
-  const ls = logsFor(exId);
+function lastBadge(e) {
+  if (isCardioEx(e)) {
+    const cs = cardioLogs(e.id);
+    if (!cs.length) return `<span class="last none">—</span>`;
+    const [cur, prev] = cs;
+    let arrow = '';
+    if (prev) { const d = cur.c.pace - prev.c.pace; arrow = d > 0.5 ? ' <span class="trend-up">↑</span>' : d < -0.5 ? ' <span class="trend-down">↓</span>' : ' <span class="trend-same">→</span>'; }
+    return `<span class="last">${fmtPace(cur.c.pace)}${arrow}</span>`;
+  }
+  const ls = logsFor(e.id);
   if (!ls.length) return `<span class="last none">—</span>`;
   const [cur, prev] = ls;
   let arrow = '';
@@ -331,7 +373,8 @@ function lastBadge(exId) {
 function viewHome() {
   const today = new Date();
   const jsDay = today.getDay(); // 0 Sun … 6 Sat
-  const todayId = jsDay === 0 || jsDay === 6 ? 'wknd' : ['mon', 'tue', 'wed', 'thu', 'fri'][jsDay - 1];
+  const todayId = jsDay === 6 ? 'sat' : jsDay === 0 ? 'sun' : ['mon', 'tue', 'wed', 'thu', 'fri'][jsDay - 1];
+  const goalDays = Math.max(1, PLAN.days.filter((d) => d.exercises.length).length);
   const doneCount = new Set(sessionsThisWeek().map((s) => s.day_id)).size;
   const streak = weekStreak();
   const dateStr = `${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][jsDay]}, ${today.getDate()} ${MONTHS[today.getMonth()]}`;
@@ -380,8 +423,8 @@ function viewHome() {
       <div class="stat"><b>${LOGS.length}</b><span>weights logged</span></div>
     </div>
     <div class="weekbar">
-      <div class="lbl"><span>This week</span><span>${doneCount} / 6 days</span></div>
-      <div class="bar"><i style="width:${Math.min(100, (doneCount / 6) * 100)}%"></i></div>
+      <div class="lbl"><span>This week</span><span>${doneCount} / ${goalDays} days</span></div>
+      <div class="bar"><i style="width:${Math.min(100, (doneCount / goalDays) * 100)}%"></i></div>
     </div>
   </div>
   ${recapCard}
@@ -395,8 +438,8 @@ function viewDay(dayId) {
   const rows = d.exercises.map((e, i) => `
     <button class="ex-row" onclick="location.hash='#ex/${d.id}/${e.id}'">
       <span class="num">${i + 1}</span>
-      <span class="name">${esc(e.name)}</span>
-      ${lastBadge(e.id)}
+      <span class="name">${esc(e.name)}${isCardioEx(e) ? ' <span class="cardio-tag">cardio</span>' : ''}</span>
+      ${lastBadge(e)}
       <span class="chev">›</span>
     </button>`).join('');
   const doneSess = thisWeekSession(dayId);
@@ -423,14 +466,27 @@ function viewSession(dayId) {
   const doneSet = new Set(ACTIVE.done);
   const rows = d.exercises.map((e, i) => {
     const isDone = doneSet.has(e.id);
+    const head = `<button class="ex-row${isDone ? ' done-ex' : ''}" onclick="toggleDone('${e.id}')">
+        <span class="check">✓</span>
+        <span class="name">${esc(e.name)}${isCardioEx(e) ? ' <span class="cardio-tag">cardio</span>' : ''}</span>
+      </button>`;
+    if (isCardioEx(e)) {
+      const bc = bestCardio(e.id);
+      const cue = bc ? `Best: <b>${fmtPace(bc.c.pace)}</b> — chase it 🔥` : 'First time — set the pace ✨';
+      return `<div class="sess-item">${head}
+      <div class="cue">${cue}</div>
+      <div class="quicklog cardio" id="ql-${e.id}" style="display:none">
+        <input type="text" inputmode="numeric" placeholder="min" id="qlm-${e.id}">
+        <input type="text" inputmode="numeric" placeholder="steps" id="qls-${e.id}">
+        <button class="save" onclick="quickCardio('${e.id}')">Log</button>
+      </div>
+      <div class="ql-toggle"><button onclick="toggleQuick('${e.id}')">🏃‍♀️ log time + steps</button></div>
+    </div>`;
+    }
     const last = lastLog(e.id);
     const cue = last ? `Last: <b>${fmtW(last.weight)}</b> — beat it 💪` : 'First time — set the bar ✨';
     const prefill = last ? Number(last.weight) : '';
-    return `<div class="sess-item">
-      <button class="ex-row${isDone ? ' done-ex' : ''}" onclick="toggleDone('${e.id}')">
-        <span class="check">✓</span>
-        <span class="name">${esc(e.name)}</span>
-      </button>
+    return `<div class="sess-item">${head}
       <div class="cue">${cue}</div>
       <div class="quicklog" id="ql-${e.id}" style="display:none">
         <button type="button" class="step" onclick="bump('qlw-${e.id}',-2.5)" aria-label="minus 2.5">−</button>
@@ -476,6 +532,17 @@ function quickLog(exId) {
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
   render();
 }
+function quickCardio(exId) {
+  const min = parseInt(($(`#qlm-${CSS.escape(exId)}`).value || '').trim(), 10);
+  const steps = parseInt(($(`#qls-${CSS.escape(exId)}`).value || '').trim(), 10);
+  if (!Number.isFinite(min) || min <= 0) { toast('Pop in the minutes first 😊'); return; }
+  if (!Number.isFinite(steps) || steps < 0) { toast('And the steps 😊'); return; }
+  const isPR = addCardioLog(exId, min, steps, todayISO());
+  const pace = fmtPace(steps / min);
+  if (isPR) { confetti(); toast(`New best pace — ${pace}! 🎉`); } else toast(`Logged ${pace} ✓`);
+  if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
+  render();
+}
 function finishSession() {
   if (!ACTIVE) { location.hash = ''; return; }
   const d = getDay(ACTIVE.dayId);
@@ -490,6 +557,7 @@ function finishSession() {
 function viewExercise(dayId, exId) {
   const d = getDay(dayId); const e = getEx(dayId, exId);
   if (!d || !e) { location.hash = dayId ? `#day/${dayId}` : ''; return ''; }
+  if (isCardioEx(e)) return viewCardioExercise(d, e);
   const ls = logsFor(exId);
   const best = bestLog(exId);
   const last = ls.length ? ls[0] : null;
@@ -532,24 +600,65 @@ function fullLog(dayId, exId) {
   if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
   render();
 }
+function viewCardioExercise(d, e) {
+  const cs = cardioLogs(e.id); // [{l, c}] newest first
+  const best = bestCardio(e.id);
+  const hist = cs.map(({ l, c }) => `
+    <div class="hist-row">
+      <span class="d">${fmtDate(l.logged_at)}</span>
+      <span class="w">${fmtPace(c.pace)} <small>· ${c.steps.toLocaleString()} steps · ${fmtDur(c.min)}</small></span>
+      ${best && l.id === best.l.id ? '<span class="pr-star">🏆</span>' : ''}
+      <button class="del" onclick="delLog('${l.id}')" aria-label="Delete entry">✕</button>
+    </div>`).join('');
+  return `${backRow(esc(e.name), `${d.emoji} ${esc(d.label)} · cardio`, `#day/${d.id}`)}
+  ${best ? `<div class="pr-card"><span class="trophy">🏆</span><div><b>${fmtPace(best.c.pace)}</b><span>Best pace · ${best.c.steps.toLocaleString()} steps in ${fmtDur(best.c.min)} · ${fmtDateFull(best.l.logged_at)}</span></div></div>` : ''}
+  <div class="card">
+    <h3>Log today's cardio</h3>
+    <div class="log-form">
+      <div class="field"><label>Time (minutes)</label><input type="text" inputmode="numeric" id="cmin" placeholder="25"></div>
+      <div class="field"><label>Steps</label><input type="text" inputmode="numeric" id="csteps" placeholder="1500"></div>
+      <div class="field full"><label>Date</label><input type="date" id="cd" value="${todayISO()}"></div>
+      <button class="log-save" onclick="fullCardio('${d.id}','${e.id}')">Save cardio ✨</button>
+    </div>
+    <div class="prefill-hint">Pace = steps ÷ minutes. Beat your steps-per-minute to level up 📈</div>
+  </div>
+  ${cs.length > 1 ? `<div class="card"><h3>Pace over time 📈</h3><div class="chart-wrap">${chartSVG(cs.map((x) => ({ ...x.l, _pace: x.c.pace })), (p) => p._pace, ' spm')}</div></div>` : ''}
+  <div class="card">
+    <h3>History</h3>
+    ${hist || '<div class="empty">Nothing logged yet.<br>Your first climb starts the story 💗</div>'}
+  </div>`;
+}
+function fullCardio(dayId, exId) {
+  const min = parseInt(($('#cmin').value || '').trim(), 10);
+  const steps = parseInt(($('#csteps').value || '').trim(), 10);
+  const date = $('#cd').value || todayISO();
+  if (!Number.isFinite(min) || min <= 0) { toast('Pop in the minutes first 😊'); return; }
+  if (!Number.isFinite(steps) || steps < 0) { toast('And the steps 😊'); return; }
+  const isPR = addCardioLog(exId, min, steps, date);
+  const pace = fmtPace(steps / min);
+  if (isPR) { confetti(); toast(`New best pace — ${pace}! 🎉`); } else toast(`Logged ${pace} ✓`);
+  render();
+}
 function delLog(id) {
   if (!confirm('Delete this entry?')) return;
   deleteLog(id); toast('Entry deleted'); render();
 }
-function chartSVG(logsDesc) {
-  const pts = logsDesc.slice(0, 14).reverse(); // oldest → newest, last 14
+function chartSVG(logsDesc, valOf, unit) {
+  valOf = valOf || ((p) => Number(p.weight));
+  unit = unit || 'kg';
   const W = 320, H = 150, padL = 34, padR = 14, padT = 18, padB = 26;
-  const ws = pts.map((p) => Number(p.weight));
+  const pts = logsDesc.slice(0, 14).reverse(); // oldest → newest, last 14
+  const ws = pts.map((p) => valOf(p));
   const min = Math.min(...ws), max = Math.max(...ws);
   const span = max - min || 1;
   const x = (i) => padL + (pts.length === 1 ? (W - padL - padR) / 2 : (i / (pts.length - 1)) * (W - padL - padR));
   const y = (w) => padT + (1 - (w - min) / span) * (H - padT - padB);
-  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(Number(p.weight)).toFixed(1)}`).join(' ');
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(valOf(p)).toFixed(1)}`).join(' ');
   const area = `${line} L${x(pts.length - 1).toFixed(1)},${H - padB} L${x(0).toFixed(1)},${H - padB} Z`;
   const maxW = Math.max(...ws);
   const dots = pts.map((p, i) => {
-    const isPR = Number(p.weight) === maxW;
-    return `<circle cx="${x(i).toFixed(1)}" cy="${y(Number(p.weight)).toFixed(1)}" r="${isPR ? 5 : 3.5}" fill="${isPR ? '#FFD166' : '#ED5C86'}" stroke="#fff" stroke-width="1.5"/>`;
+    const isPR = valOf(p) === maxW;
+    return `<circle cx="${x(i).toFixed(1)}" cy="${y(valOf(p)).toFixed(1)}" r="${isPR ? 5 : 3.5}" fill="${isPR ? '#FFD166' : '#ED5C86'}" stroke="#fff" stroke-width="1.5"/>`;
   }).join('');
   const firstLbl = `<text x="${x(0)}" y="${H - 8}" font-size="10" fill="#A08894" text-anchor="middle">${fmtDate(pts[0].logged_at)}</text>`;
   const lastLbl = pts.length > 1 ? `<text x="${x(pts.length - 1)}" y="${H - 8}" font-size="10" fill="#A08894" text-anchor="middle">${fmtDate(pts[pts.length - 1].logged_at)}</text>` : '';
@@ -557,8 +666,8 @@ function chartSVG(logsDesc) {
     <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#ED5C86" stop-opacity="0.25"/><stop offset="100%" stop-color="#ED5C86" stop-opacity="0"/>
     </linearGradient></defs>
-    <text x="4" y="${y(max) + 4}" font-size="10" fill="#A08894">${max}kg</text>
-    <text x="4" y="${y(min) + 4}" font-size="10" fill="#A08894">${min}kg</text>
+    <text x="4" y="${y(max) + 4}" font-size="10" fill="#A08894">${Math.round(max)}${unit}</text>
+    <text x="4" y="${y(min) + 4}" font-size="10" fill="#A08894">${Math.round(min)}${unit}</text>
     <path d="${area}" fill="url(#ag)"/>
     <path d="${line}" fill="none" stroke="#ED5C86" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     ${dots}${firstLbl}${lastLbl}
@@ -585,14 +694,38 @@ const TEMPLATES = [
   { name: 'Rest / Pick', emoji: '✨', focus: 'Your Pick', minMin: 30, maxMin: 60, ex: [] },
 ];
 function uniqExId(d, name) { let id = slug(name), n = 2; while (d.exercises.some((e) => e.id === id)) id = slug(name) + '-' + n++; return id; }
+// built-in templates + Nats' own saved ones (custom carry a .ci index into PLAN.templates)
+function allTemplates() { return TEMPLATES.concat((PLAN.templates || []).map((t, i) => ({ ...t, custom: true, ci: i }))); }
 function applyTemplate(dayId, ti) {
-  const t = TEMPLATES[ti], d = getDay(dayId); if (!t || !d) return;
+  const t = allTemplates()[ti], d = getDay(dayId); if (!t || !d) return;
   if (!confirm(`Swap ${d.label} to the "${t.name}" template?\nThis replaces its focus and exercises (your logged weight history stays safe).`)) return;
   d.focus = t.focus; d.emoji = t.emoji; d.minMin = t.minMin; d.maxMin = t.maxMin;
   const nd = { exercises: [] };
-  t.ex.forEach((n) => nd.exercises.push({ id: uniqExId(nd, n), name: n }));
+  (t.ex || []).forEach((x) => {
+    const name = typeof x === 'string' ? x : x.name;
+    const kind = typeof x === 'string' ? (looksCardio(name) ? 'cardio' : undefined) : x.kind;
+    const ex = { id: uniqExId(nd, name), name };
+    if (kind === 'cardio') ex.kind = 'cardio';
+    nd.exercises.push(ex);
+  });
   d.exercises = nd.exercises;
   savePlan(); toast(`${t.emoji} Swapped to ${t.name}`); render();
+}
+function saveAsTemplate(dayId) {
+  const d = getDay(dayId); if (!d) return;
+  if (!d.exercises.length) { toast('Add some exercises first 😊'); return; }
+  const name = prompt('Name this template:', d.focus || 'My template');
+  if (!name || !name.trim()) return;
+  PLAN.templates = PLAN.templates || [];
+  PLAN.templates.push({ name: name.trim().slice(0, 24), emoji: d.emoji, focus: d.focus, minMin: d.minMin, maxMin: d.maxMin,
+    ex: d.exercises.map((e) => ({ name: e.name, kind: e.kind || 'weight' })) });
+  savePlan(); toast('Template saved ✨'); render();
+}
+function delTemplate(ci) {
+  if (!PLAN.templates || !PLAN.templates[ci]) return;
+  if (!confirm(`Delete the "${PLAN.templates[ci].name}" template?\n(days already using it are untouched)`)) return;
+  PLAN.templates.splice(ci, 1);
+  savePlan(); render();
 }
 
 /* ── view: exercise picker ── */
@@ -613,16 +746,17 @@ function viewPick(dayId) {
     <div class="add-row"><input id="pick-custom" placeholder="Custom exercise name…" onkeydown="if(event.key==='Enter')pickCustom('${dayId}')"><button onclick="pickCustom('${dayId}')">Add</button></div>
   </div>`;
 }
+function mkEx(d, name, cardio) { const ex = { id: uniqExId(d, name), name }; if (cardio) ex.kind = 'cardio'; return ex; }
 function pickToggle(dayId, ci, ii) {
   const name = LIBRARY[ci].items[ii]; const d = getDay(dayId); if (!d) return;
   const idx = d.exercises.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
   if (idx >= 0) d.exercises.splice(idx, 1);
-  else d.exercises.push({ id: uniqExId(d, name), name });
+  else d.exercises.push(mkEx(d, name, LIBRARY[ci].cat.includes('Cardio') || looksCardio(name)));
   savePlan(); render();
 }
 function pickCustom(dayId) {
   const d = getDay(dayId); const inp = $('#pick-custom'); const name = (inp.value || '').trim(); if (!name) return;
-  if (!d.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) d.exercises.push({ id: uniqExId(d, name), name });
+  if (!d.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) d.exercises.push(mkEx(d, name, looksCardio(name)));
   savePlan(); render();
   const again = $('#pick-custom'); if (again) again.focus();
 }
@@ -659,33 +793,53 @@ function viewEdit(dayId) {
   const rows = d.exercises.map((e, i) => `
     <div class="edit-ex-row">
       <input class="edit-ex-name" value="${esc(e.name)}" onchange="renameEx('${d.id}',${i},this.value)" aria-label="Exercise name">
+      <button class="mini-btn kind${isCardioEx(e) ? ' on' : ''}" onclick="toggleKind('${d.id}',${i})" title="${isCardioEx(e) ? 'Cardio (time + steps)' : 'Weights'} — tap to switch">${isCardioEx(e) ? '🏃‍♀️' : '🏋️'}</button>
       <button class="mini-btn" onclick="moveEx('${d.id}',${i},-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
       <button class="mini-btn" onclick="moveEx('${d.id}',${i},1)" ${i === d.exercises.length - 1 ? 'disabled' : ''}>↓</button>
       <button class="mini-btn danger" onclick="removeEx('${d.id}',${i})">✕</button>
     </div>`).join('');
+  const emojiRow = DAY_EMOJIS.map((em) => `<button class="emoji-pick${em === d.emoji ? ' on' : ''}" onclick="setDayEmoji('${d.id}','${em}')" aria-label="Emoji ${em}">${em}</button>`).join('');
+  const tmpls = allTemplates().map((t, i) => {
+    const chip = `<button class="tmpl-chip" onclick="applyTemplate('${d.id}',${i})">${t.emoji} ${esc(t.name)}</button>`;
+    return t.custom ? `<span class="tmpl-wrap">${chip}<button class="tmpl-x" onclick="delTemplate(${t.ci})" aria-label="Delete template">✕</button></span>` : chip;
+  }).join('');
   return `${backRow(`✏️ Edit ${esc(d.label)}`, 'Changes save automatically', `#day/${dayId}`)}
   <div class="card">
-    <div class="edit-field"><label>Focus (what's this day about?)</label>
+    <div class="edit-field"><label>Emoji</label>
+      <div class="emoji-row">${emojiRow}</div></div>
+    <div class="edit-field" style="margin-bottom:0"><label>Focus (what's this day about?)</label>
       <input id="ef-focus" value="${esc(d.focus)}" onchange="editMeta('${d.id}')"></div>
-    <div class="edit-mins">
-      <div class="edit-field" style="flex:1"><label>Min minutes</label>
+    <div class="edit-mins" style="margin-top:14px">
+      <div class="edit-field" style="flex:1;margin-bottom:0"><label>Min minutes</label>
         <input id="ef-min" type="number" inputmode="numeric" value="${d.minMin}" onchange="editMeta('${d.id}')"></div>
-      <div class="edit-field" style="flex:1"><label>Max minutes</label>
+      <div class="edit-field" style="flex:1;margin-bottom:0"><label>Max minutes</label>
         <input id="ef-max" type="number" inputmode="numeric" value="${d.maxMin}" onchange="editMeta('${d.id}')"></div>
     </div>
   </div>
   <div class="card">
     <h3>🔄 Swap to a template</h3>
     <div class="hint-line">Instantly fill this day with a ready-made workout.</div>
-    <div class="tmpl-row">${TEMPLATES.map((t, i) => `<button class="tmpl-chip" onclick="applyTemplate('${d.id}',${i})">${t.emoji} ${esc(t.name)}</button>`).join('')}</div>
+    <div class="tmpl-row">${tmpls}</div>
+    <button class="save-tmpl-btn" onclick="saveAsTemplate('${d.id}')">＋ Save this day as a template</button>
   </div>
   <h3 style="font-size:15px;font-weight:800;margin:4px 2px 10px">Exercises (in order)</h3>
+  <div class="hint-line" style="margin:0 2px 10px">Tap 🏋️ / 🏃‍♀️ to switch an exercise between weights and cardio (time + steps).</div>
   ${rows || '<div class="empty">No exercises yet — add some from the library 👇</div>'}
   <button class="lib-btn" onclick="location.hash='#pick/${d.id}'">＋ Add exercises from library</button>
   <div class="add-row">
     <input id="ef-new" placeholder="…or type a custom one" onkeydown="if(event.key==='Enter')addEx('${d.id}')">
     <button onclick="addEx('${d.id}')">Add</button>
   </div>`;
+}
+function setDayEmoji(dayId, em) {
+  const d = getDay(dayId); if (!d) return;
+  d.emoji = em; savePlan(); render();
+}
+function toggleKind(dayId, i) {
+  const d = getDay(dayId); if (!d || !d.exercises[i]) return;
+  const e = d.exercises[i];
+  if (isCardioEx(e)) delete e.kind; else e.kind = 'cardio';
+  savePlan(); toast(isCardioEx(e) ? '🏃‍♀️ Cardio — logs time + steps' : '🏋️ Weights'); render();
 }
 function editMeta(dayId) {
   const d = getDay(dayId); if (!d) return;
@@ -698,9 +852,7 @@ function editMeta(dayId) {
 function addEx(dayId) {
   const d = getDay(dayId); const inp = $('#ef-new');
   const name = inp.value.trim(); if (!name) return;
-  let id = slug(name); let n = 2;
-  while (d.exercises.some((e) => e.id === id)) id = slug(name) + '-' + n++;
-  d.exercises.push({ id, name });
+  d.exercises.push(mkEx(d, name, looksCardio(name)));
   savePlan(); render();
   const again = $('#ef-new'); if (again) again.focus();
 }
@@ -768,11 +920,37 @@ function render() {
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, finishSession, fullLog, delLog, editMeta, addEx, renameEx, removeEx, moveEx, exportData, bump, applyTemplate, pickToggle, pickCustom, pinPress, undoWorkout });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, bump, applyTemplate, saveAsTemplate, delTemplate, pickToggle, pickCustom, pinPress, undoWorkout });
+
+/* ── plan migration (idempotent; runs on load and after each pull) ── */
+function migratePlan() {
+  if (!PLAN || !PLAN.days) return;
+  let ch = false;
+  // 1) split the old combined "Saturday / Sunday" day into two real days
+  const w = PLAN.days.find((d) => d.id === 'wknd');
+  if (w) {
+    w.id = 'sat'; w.label = 'Saturday'; w.short = 'Sat';
+    if (w.focus === 'Your Pick' && !w.exercises.length) w.emoji = '✨';
+    if (!PLAN.days.some((d) => d.id === 'sun')) {
+      PLAN.days.push({ id: 'sun', label: 'Sunday', short: 'Sun', emoji: '🌿', focus: 'Rest / Your Pick',
+        minMin: 45, maxMin: 90, note: 'Rest day, or a bonus session — your call 💗', exercises: [] });
+    }
+    ch = true;
+  }
+  // 2) tag known cardio moves so they get the time+steps logger
+  PLAN.days.forEach((d) => (d.exercises || []).forEach((e) => {
+    if (e.kind === undefined && looksCardio(e.name)) { e.kind = 'cardio'; ch = true; }
+  }));
+  if (!PLAN.templates) { PLAN.templates = []; }
+  if (ch) savePlan();
+}
 
 /* ── boot ── */
 (async function boot() {
-  if (!PLAN) { PLAN = defaultPlan(); save(LS.plan, PLAN); PENDING.push({ t: 'plan' }); save(LS.pending, PENDING); }
+  // Fresh device: seed the default but DON'T queue a push and DON'T stamp it "now" —
+  // pull() must be free to replace it with the real cloud plan (else we'd clobber it).
+  let freshSeed = false;
+  if (!PLAN) { PLAN = defaultPlan(); freshSeed = true; save(LS.plan, PLAN); }
   // resume an unfinished workout if one was left open
   if (ACTIVE && !location.hash.startsWith('#session/')) {
     if (Date.now() - ACTIVE.startedAt < 6 * 3600e3) location.hash = `#session/${ACTIVE.dayId}`;
@@ -783,6 +961,9 @@ Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, finishS
   window.addEventListener('online', () => { setSync('pending'); flush(); });
   window.addEventListener('offline', () => setSync('offline'));
   await pull();
+  migratePlan();
+  // Only seed the cloud if we actually reached it AND it had no plan (never when merely offline).
+  if (freshSeed && PULL_OK && !REMOTE_PLAN_SEEN) savePlan();
   render();
   flush();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

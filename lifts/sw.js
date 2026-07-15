@@ -1,6 +1,6 @@
 /* Nats Lifts service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v6'; // v6: app moved to /nats/lifts/ (repo renamed nats-lifts → nats)
+const VERSION = 'v7'; // v7: emoji picker, custom templates, Sat/Sun split, cardio (time+steps→pace)
 const CACHE = `nats-lifts-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
 
