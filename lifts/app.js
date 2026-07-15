@@ -63,7 +63,7 @@ const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${Stri
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
 const fmtDateFull = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };
-const fmtW = (w) => (Number(w) % 1 === 0 ? String(Number(w)) : String(Number(w))) + 'kg';
+const fmtW = (w) => (Number(w) === 0 ? 'BW' : String(Number(w)) + 'kg'); // 0 = bodyweight / empty bar
 const parseW = (s) => parseFloat(String(s).replace(',', '.'));
 
 function mondayOf(date) {
@@ -694,8 +694,18 @@ const TEMPLATES = [
   { name: 'Rest / Pick', emoji: '✨', focus: 'Your Pick', minMin: 30, maxMin: 60, ex: [] },
 ];
 function uniqExId(d, name) { let id = slug(name), n = 2; while (d.exercises.some((e) => e.id === id)) id = slug(name) + '-' + n++; return id; }
-// built-in templates + Nats' own saved ones (custom carry a .ci index into PLAN.templates)
-function allTemplates() { return TEMPLATES.concat((PLAN.templates || []).map((t, i) => ({ ...t, custom: true, ci: i }))); }
+// Every template lives in PLAN.templates (the built-ins are seeded in once, then fully
+// owned by Nats — add, remove, or restore them). .ci is the index into PLAN.templates.
+function allTemplates() { return (PLAN.templates || []).map((t, i) => ({ ...t, ci: i })); }
+function seedTemplate(t) { return { name: t.name, emoji: t.emoji, focus: t.focus, minMin: t.minMin, maxMin: t.maxMin, ex: t.ex.map((n) => ({ name: n, kind: looksCardio(n) ? 'cardio' : 'weight' })) }; }
+function missingStarters() { const have = new Set((PLAN.templates || []).map((t) => t.name.toLowerCase())); return TEMPLATES.filter((t) => !have.has(t.name.toLowerCase())); }
+function restoreStarters() {
+  PLAN.templates = PLAN.templates || [];
+  const miss = missingStarters();
+  if (!miss.length) { toast('All starters are already here 😊'); return; }
+  miss.forEach((t) => PLAN.templates.push(seedTemplate(t)));
+  savePlan(); toast(`Restored ${miss.length} starter${miss.length === 1 ? '' : 's'} ✨`); render();
+}
 function applyTemplate(dayId, ti) {
   const t = allTemplates()[ti], d = getDay(dayId); if (!t || !d) return;
   if (!confirm(`Swap ${d.label} to the "${t.name}" template?\nThis replaces its focus and exercises (your logged weight history stays safe).`)) return;
@@ -799,10 +809,12 @@ function viewEdit(dayId) {
       <button class="mini-btn danger" onclick="removeEx('${d.id}',${i})">✕</button>
     </div>`).join('');
   const emojiRow = DAY_EMOJIS.map((em) => `<button class="emoji-pick${em === d.emoji ? ' on' : ''}" onclick="setDayEmoji('${d.id}','${em}')" aria-label="Emoji ${em}">${em}</button>`).join('');
-  const tmpls = allTemplates().map((t, i) => {
-    const chip = `<button class="tmpl-chip" onclick="applyTemplate('${d.id}',${i})">${t.emoji} ${esc(t.name)}</button>`;
-    return t.custom ? `<span class="tmpl-wrap">${chip}<button class="tmpl-x" onclick="delTemplate(${t.ci})" aria-label="Delete template">✕</button></span>` : chip;
-  }).join('');
+  const all = allTemplates();
+  const tmpls = all.length
+    ? all.map((t, i) => `<span class="tmpl-wrap"><button class="tmpl-chip" onclick="applyTemplate('${d.id}',${i})">${t.emoji} ${esc(t.name)}</button><button class="tmpl-x" onclick="delTemplate(${t.ci})" aria-label="Delete ${esc(t.name)} template">✕</button></span>`).join('')
+    : '<div class="hint-line" style="margin:0">No templates yet — save a day below, or restore the starters.</div>';
+  const missN = missingStarters().length;
+  const restoreBtn = missN ? `<button class="restore-tmpl-btn" onclick="restoreStarters()">↻ Restore ${missN} starter template${missN === 1 ? '' : 's'}</button>` : '';
   return `${backRow(`✏️ Edit ${esc(d.label)}`, 'Changes save automatically', `#day/${dayId}`)}
   <div class="card">
     <div class="edit-field"><label>Emoji</label>
@@ -821,6 +833,7 @@ function viewEdit(dayId) {
     <div class="hint-line">Instantly fill this day with a ready-made workout.</div>
     <div class="tmpl-row">${tmpls}</div>
     <button class="save-tmpl-btn" onclick="saveAsTemplate('${d.id}')">＋ Save this day as a template</button>
+    ${restoreBtn}
   </div>
   <h3 style="font-size:15px;font-weight:800;margin:4px 2px 10px">Exercises (in order)</h3>
   <div class="hint-line" style="margin:0 2px 10px">Tap 🏋️ / 🏃‍♀️ to switch an exercise between weights and cardio (time + steps).</div>
@@ -920,7 +933,7 @@ function render() {
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, bump, applyTemplate, saveAsTemplate, delTemplate, pickToggle, pickCustom, pinPress, undoWorkout });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, bump, applyTemplate, saveAsTemplate, delTemplate, restoreStarters, pickToggle, pickCustom, pinPress, undoWorkout });
 
 /* ── plan migration (idempotent; runs on load and after each pull) ── */
 function migratePlan() {
@@ -941,7 +954,13 @@ function migratePlan() {
   PLAN.days.forEach((d) => (d.exercises || []).forEach((e) => {
     if (e.kind === undefined && looksCardio(e.name)) { e.kind = 'cardio'; ch = true; }
   }));
-  if (!PLAN.templates) { PLAN.templates = []; }
+  // 3) seed the starter templates into her editable list exactly once (then she owns them)
+  if (!PLAN.templatesSeeded) {
+    PLAN.templates = PLAN.templates || [];
+    const have = new Set(PLAN.templates.map((t) => t.name.toLowerCase()));
+    TEMPLATES.forEach((t) => { if (!have.has(t.name.toLowerCase())) PLAN.templates.push(seedTemplate(t)); });
+    PLAN.templatesSeeded = true; ch = true;
+  }
   if (ch) savePlan();
 }
 

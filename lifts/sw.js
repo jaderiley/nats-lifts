@@ -1,6 +1,6 @@
 /* Nats Lifts service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v7'; // v7: emoji picker, custom templates, Sat/Sun split, cardio (time+steps→pace)
+const VERSION = 'v8'; // v8: all templates removable + restore starters, BW display for 0kg
 const CACHE = `nats-lifts-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
 
