@@ -102,12 +102,78 @@ function bestCardio(exId) {
   const cs = cardioLogs(exId); if (!cs.length) return null;
   return cs.reduce((m, x) => (x.c.pace > m.c.pace ? x : m), cs[0]);
 }
+// One pass over LOGS → best weight and best cardio pace per exercise id.
+// Shared by lifting power + the personal-bests shelf so neither re-scans per exercise.
+function bestByExercise() {
+  const wbest = {}, cbest = {};
+  for (const l of LOGS) {
+    const c = cardioOf(l);
+    if (c) { const cur = cbest[l.exercise_id]; if (!cur || c.pace > cur.pace) cbest[l.exercise_id] = { pace: c.pace, date: l.logged_at }; }
+    else { const w = Number(l.weight) || 0; const cur = wbest[l.exercise_id]; if (!cur || w > cur.w) wbest[l.exercise_id] = { w, date: l.logged_at }; }
+  }
+  return { wbest, cbest };
+}
 // "Lifting power" — her combined strength: the heaviest she's hit on each lift, added up.
-// One entry per exercise (deduped by id, so a lift on two days isn't double-counted),
-// cardio excluded, bodyweight (0) naturally adds nothing. Grows only when she overloads.
-function liftingPower() {
-  const ids = [...new Set(LOGS.filter((l) => cardioOf(l) === null).map((l) => l.exercise_id))];
-  return Math.round(ids.reduce((s, id) => s + Number((bestLog(id) || { weight: 0 }).weight || 0), 0));
+// Deduped by id (a lift on two days isn't double-counted); bodyweight (0) adds nothing.
+function liftingPower(best) {
+  best = best || bestByExercise();
+  return Math.round(Object.values(best.wbest).reduce((s, x) => s + x.w, 0));
+}
+// Lifting power over time, one cumulative point per day she logged (bests are
+// monotonic, so the line only rises) — feeds the sparkline under the power card.
+function powerSeries() {
+  const wl = LOGS.filter((l) => cardioOf(l) === null).slice()
+    .sort((a, b) => (a.logged_at + (a.created_at || '')).localeCompare(b.logged_at + (b.created_at || '')));
+  const best = {}, out = []; let lastDate = null, total = 0; // running total, adjusted by delta
+  for (const l of wl) {
+    const w = Number(l.weight) || 0; const prev = best[l.exercise_id];
+    if (prev === undefined) { best[l.exercise_id] = w; total += w; }
+    else if (w > prev) { best[l.exercise_id] = w; total += w - prev; }
+    const date = String(l.logged_at).slice(0, 10);
+    if (date === lastDate) out[out.length - 1].total = total; else { out.push({ date, total }); lastDate = date; }
+  }
+  return out;
+}
+// Her current best on every lift she trains, newest-achieved first (the "trophy shelf").
+function personalBests() {
+  const { wbest, cbest } = bestByExercise();
+  const seen = new Set(), out = [];
+  for (const d of PLAN.days) for (const e of d.exercises) {
+    if (seen.has(e.id)) continue; seen.add(e.id);
+    if (isCardioEx(e)) { const b = cbest[e.id]; if (b) out.push({ id: e.id, dayId: d.id, name: e.name, cardio: true, disp: fmtPace(b.pace), date: b.date }); }
+    else { const b = wbest[e.id]; if (b && b.w > 0) out.push({ id: e.id, dayId: d.id, name: e.name, cardio: false, disp: fmtW(b.w), date: b.date }); }
+  }
+  out.sort((a, b) => ('' + b.date).localeCompare('' + a.date));
+  return out;
+}
+// Most recent completed session for a day (for the "last trained" hint on day cards).
+function lastSessionFor(dayId) {
+  let best = null;
+  for (const s of SESSIONS) if (s.day_id === dayId && (!best || s.completed_at > best.completed_at)) best = s;
+  return best;
+}
+function agoLabel(iso) {
+  const t = new Date(iso), n = new Date();
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days}d ago`;
+  if (days < 14) return 'last week';
+  return `${Math.floor(days / 7)}w ago`;
+}
+function sparkline(vals) {
+  const W = 300, H = 46, pad = 5;
+  const min = Math.min(...vals), max = Math.max(...vals), span = max - min || 1;
+  const x = (i) => pad + (vals.length === 1 ? (W - 2 * pad) / 2 : (i / (vals.length - 1)) * (W - 2 * pad));
+  const y = (v) => pad + (1 - (v - min) / span) * (H - 2 * pad);
+  const line = vals.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const area = `${line} L${x(vals.length - 1).toFixed(1)},${H} L${x(0).toFixed(1)},${H} Z`;
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
+    <defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ED5C86" stop-opacity="0.28"/><stop offset="100%" stop-color="#ED5C86" stop-opacity="0"/></linearGradient></defs>
+    <path d="${area}" fill="url(#sg)"/>
+    <path d="${line}" fill="none" stroke="#ED5C86" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${x(vals.length - 1).toFixed(1)}" cy="${y(vals[vals.length - 1]).toFixed(1)}" r="3.5" fill="#ED5C86" stroke="#fff" stroke-width="1.5"/>
+  </svg>`;
 }
 function sessionsThisWeek() {
   const mon = mondayOf(new Date());
@@ -116,13 +182,11 @@ function sessionsThisWeek() {
 function dayDoneThisWeek(dayId) { return sessionsThisWeek().some((s) => s.day_id === dayId); }
 function thisWeekSession(dayId) { return sessionsThisWeek().find((s) => s.day_id === dayId) || null; }
 function weekStreak() {
-  let streak = 0; const weekMs = 7 * 864e5; let mon = mondayOf(new Date());
-  const hasWeek = (start) => SESSIONS.some((s) => { const t = new Date(s.completed_at); return t >= start && t < new Date(+start + weekMs); });
-  if (hasWeek(mon)) streak++; // this week counts if started; if not, it doesn't break the streak yet
-  for (let w = 1; w < 520; w++) {
-    const start = new Date(+mon - w * weekMs);
-    if (hasWeek(start)) streak++; else break;
-  }
+  const weekMs = 7 * 864e5, mon = mondayOf(new Date());
+  const key = (d) => +mondayOf(d); // DST-safe week bucket (Monday 00:00)
+  const weeks = new Set(SESSIONS.map((s) => key(new Date(s.completed_at)))); // one pass
+  let streak = weeks.has(key(mon)) ? 1 : 0; // this week counts if started; a miss doesn't break it yet
+  for (let w = 1; w < 520; w++) { if (weeks.has(key(new Date(+mon - w * weekMs)))) streak++; else break; }
   return streak;
 }
 function lastLog(exId) { const ls = logsFor(exId); return ls.length ? ls[0] : null; }
@@ -391,6 +455,9 @@ function viewHome() {
     const isToday = d.id === todayId;
     const nEx = d.exercises.length;
     const meta = `${d.minMin}–${d.maxMin} min · ${nEx} exercise${nEx === 1 ? '' : 's'}`;
+    const last = lastSessionFor(d.id);
+    const rightSlot = done ? '<span class="done-tick">✅</span>'
+      : last ? `<span class="last-ago">${agoLabel(last.completed_at)}</span>` : '';
     return `<button class="day-card${isToday ? ' today' : ''}" onclick="location.hash='#day/${d.id}'">
       ${isToday ? '<span class="today-chip">Today</span>' : ''}
       <span class="emoji">${d.emoji}</span>
@@ -399,20 +466,23 @@ function viewHome() {
         <span class="focus" style="display:block">${esc(d.focus)}</span>
         <span class="meta">${meta}</span>
       </span>
-      ${done ? '<span class="done-tick">✅</span>' : ''}
+      ${rightSlot}
       <span class="chev">›</span>
     </button>`;
   }).join('');
 
   const power = liftingPower();
   const powerComp = funComparison(power);
+  const series = powerSeries();
+  const spark = series.length >= 2 ? sparkline(series.map((p) => p.total)) : '';
   const powerCard = power > 0 ? `
-  <div class="power fade-in">
+  <button class="power fade-in" onclick="location.hash='#prs'">
     <div class="power-top">💪 Lifting power</div>
     <div class="power-num">${power.toLocaleString()}<span>kg</span></div>
     <div class="power-sub">combined across your lifts${powerComp ? ` — ${powerComp}` : ''}</div>
-    <div class="power-foot">grows every time you beat a lift 📈</div>
-  </div>` : '';
+    ${spark}
+    <div class="power-foot">🏆 tap for your personal bests ›</div>
+  </button>` : '';
 
   const r = monthlyRecap();
   const favEmoji = r.favDay ? (getDay(r.favDay) || {}).emoji || '—' : '—';
@@ -904,6 +974,21 @@ function moveEx(dayId, i, dir) {
   savePlan(); render();
 }
 
+/* ── view: personal bests (trophy shelf) ── */
+function viewPRs() {
+  const power = liftingPower();
+  const bests = personalBests();
+  const rows = bests.map((b) => `
+    <button class="ex-row" onclick="location.hash='#ex/${b.dayId}/${b.id}'">
+      <span class="pr-medal">🏆</span>
+      <span class="name">${esc(b.name)}${b.cardio ? ' <span class="cardio-tag">cardio</span>' : ''}<span class="pr-date">${fmtDate(b.date)}</span></span>
+      <span class="last">${b.disp}</span>
+      <span class="chev">›</span>
+    </button>`).join('');
+  return `${backRow('Personal bests 🏆', power > 0 ? `${power.toLocaleString()} kg combined lifting power` : '', '#')}
+  ${bests.length ? rows : '<div class="empty">No personal bests yet.<br>Log a lift and your first 🏆 lands here 💗</div>'}`;
+}
+
 /* ── view: settings ── */
 function viewSettings() {
   const last = load(LS.synced, null);
@@ -940,6 +1025,7 @@ function render() {
   else if (route === 'edit') html = viewEdit(a);
   else if (route === 'pick') html = viewPick(a);
   else if (route === 'settings') html = viewSettings();
+  else if (route === 'prs') html = viewPRs();
   else html = viewHome();
   if (html) {
     app.innerHTML = `<div class="fade-in">${html}</div>`;

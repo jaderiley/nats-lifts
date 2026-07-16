@@ -83,14 +83,27 @@ a { color: var(--pink); text-decoration: none; }
 
 /* ── lifting power (combined strength + fun comparison) ── */
 .power {
+  display: block; width: 100%; text-align: center;
   background: var(--grad-soft); border-radius: var(--radius); box-shadow: var(--shadow);
-  padding: 18px 18px 16px; margin-bottom: 20px; text-align: center;
+  padding: 18px 18px 16px; margin-bottom: 20px;
 }
+.power:active { transform: scale(0.99); }
 .power-top { font-size: 13px; font-weight: 800; color: #8A5A6C; letter-spacing: 0.2px; }
 .power-num { font-size: 40px; font-weight: 800; color: var(--pink); line-height: 1.05; margin: 4px 0 2px; }
 .power-num span { font-size: 18px; font-weight: 700; margin-left: 3px; }
 .power-sub { font-size: 13.5px; font-weight: 700; color: #8A5A6C; line-height: 1.4; }
-.power-foot { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-top: 8px; }
+.power .spark { display: block; width: 100%; height: auto; margin: 12px 0 2px; }
+.power-foot { font-size: 11.5px; font-weight: 700; color: var(--pink); margin-top: 8px; }
+
+/* ── last-trained hint on day cards ── */
+.last-ago {
+  font-size: 11.5px; font-weight: 700; color: var(--muted); background: var(--line);
+  padding: 4px 9px; border-radius: 999px; flex: none; white-space: nowrap;
+}
+
+/* ── personal-bests shelf ── */
+.pr-medal { font-size: 20px; flex: none; }
+.pr-date { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 1px; }
 
 /* ── monthly recap ── */
 .recap {

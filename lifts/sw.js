@@ -1,6 +1,6 @@
 /* Nats Lifts service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v9'; // v9: lifting-power score replaces the fake tonnage stat (keeps the animal comparison)
+const VERSION = 'v10'; // v10: last-trained on day cards, lifting-power sparkline, personal-bests shelf
 const CACHE = `nats-lifts-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
 
