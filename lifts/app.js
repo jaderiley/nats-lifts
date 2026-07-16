@@ -102,6 +102,13 @@ function bestCardio(exId) {
   const cs = cardioLogs(exId); if (!cs.length) return null;
   return cs.reduce((m, x) => (x.c.pace > m.c.pace ? x : m), cs[0]);
 }
+// "Lifting power" — her combined strength: the heaviest she's hit on each lift, added up.
+// One entry per exercise (deduped by id, so a lift on two days isn't double-counted),
+// cardio excluded, bodyweight (0) naturally adds nothing. Grows only when she overloads.
+function liftingPower() {
+  const ids = [...new Set(LOGS.filter((l) => cardioOf(l) === null).map((l) => l.exercise_id))];
+  return Math.round(ids.reduce((s, id) => s + Number((bestLog(id) || { weight: 0 }).weight || 0), 0));
+}
 function sessionsThisWeek() {
   const mon = mondayOf(new Date());
   return SESSIONS.filter((s) => new Date(s.completed_at) >= mon);
@@ -397,10 +404,19 @@ function viewHome() {
     </button>`;
   }).join('');
 
+  const power = liftingPower();
+  const powerComp = funComparison(power);
+  const powerCard = power > 0 ? `
+  <div class="power fade-in">
+    <div class="power-top">💪 Lifting power</div>
+    <div class="power-num">${power.toLocaleString()}<span>kg</span></div>
+    <div class="power-sub">combined across your lifts${powerComp ? ` — ${powerComp}` : ''}</div>
+    <div class="power-foot">grows every time you beat a lift 📈</div>
+  </div>` : '';
+
   const r = monthlyRecap();
   const favEmoji = r.favDay ? (getDay(r.favDay) || {}).emoji || '—' : '—';
   const favLabel = r.favDay ? (getDay(r.favDay) || {}).short || '' : 'none yet';
-  const comparison = funComparison(r.volume);
   const recapCard = r.hasData ? `
   <div class="recap fade-in">
     <div class="recap-title">🗓️ ${r.monthName} so far</div>
@@ -409,7 +425,6 @@ function viewHome() {
       <div><b>${r.prs}</b><span>new PRs 🏆</span></div>
       <div><b>${favEmoji}</b><span>fav day · ${esc(favLabel)}</span></div>
     </div>
-    ${r.volume > 0 ? `<div class="recap-vol">🏋️ You've moved <b>${r.volume.toLocaleString()} kg</b> this month${comparison ? ` — ${comparison}` : ''}</div>` : ''}
   </div>` : '';
 
   return `${header()}
@@ -427,6 +442,7 @@ function viewHome() {
       <div class="bar"><i style="width:${Math.min(100, (doneCount / goalDays) * 100)}%"></i></div>
     </div>
   </div>
+  ${powerCard}
   ${recapCard}
   ${cards}`;
 }
