@@ -45,6 +45,25 @@ a { color: var(--pink); text-decoration: none; }
 .sync-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); display: inline-block; }
 .sync-dot.pending { background: var(--amber); }
 .sync-dot.offline { background: #C9B6BF; }
+.sync-dot.error { background: #E2574C; }
+
+/* ── sync warning bar (says it in words, not just a dot) ── */
+.syncbar {
+  max-width: 480px; margin: 0 auto; padding: 12px 14px;
+  display: flex; align-items: center; gap: 10px;
+  background: #FFF1E2; color: #7A4B18; border-bottom: 1px solid #F6DCC0;
+  font-size: 13px; line-height: 1.35; font-weight: 500;
+}
+.syncbar span { flex: 1; }
+.syncbar button {
+  flex: none; padding: 8px 12px; border-radius: 12px; font-size: 13px;
+  font-weight: 700; background: #7A4B18; color: #fff;
+}
+.warn-card {
+  background: #FFF1E2; color: #7A4B18; border: 1px solid #F6DCC0;
+  border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px;
+  font-size: 14px; line-height: 1.4; font-weight: 500;
+}
 .icon-btn {
   width: 42px; height: 42px; border-radius: 14px; background: var(--card);
   box-shadow: var(--shadow); font-size: 18px; display: grid; place-items: center;

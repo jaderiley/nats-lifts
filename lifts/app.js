@@ -7,7 +7,7 @@
 /* ── config ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync' };
+const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed' };
 
 /* ── default plan (Monday is Nats' real list; Tue–Fri are sensible
       starters — everything is editable in the app) ── */
@@ -80,6 +80,7 @@ let PLAN = load(LS.plan, null);
 let LOGS = load(LS.logs, []);
 let SESSIONS = load(LS.sessions, []);
 let PENDING = load(LS.pending, []);
+let FAILED = load(LS.failed, []); // ops the cloud permanently rejected — quarantined, never lost
 let ACTIVE = load(LS.active, null); // {dayId, startedAt, done:[]}
 let SYNC_STATE = navigator.onLine ? 'pending' : 'offline';
 
@@ -293,29 +294,53 @@ async function sb(path, opts = {}) {
     ...opts,
     headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
-  if (!res.ok) throw new Error(`sb ${res.status}`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    const err = new Error(`sb ${res.status} ${body.slice(0, 200)}`);
+    err.status = res.status; // callers need this to tell "retry later" from "never"
+    throw err;
+  }
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 }
 
+/* A 4xx (other than a timeout or a rate-limit) means the cloud will NEVER accept
+   this exact row. Retrying it forever head-of-line blocks everything queued behind
+   it — which is exactly what happened between 2026-07-17 and 2026-08-11: one cardio
+   log with a null weight silently froze every workout after it. Permanent failures
+   now get quarantined so the rest of the queue keeps moving, and they are surfaced. */
+const isPermanent = (e) => e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+
+function pushOp(op) {
+  if (op.t === 'plan') return sb('plan', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ id: 1, data: PLAN, updated_at: PLAN.updatedAt }]) });
+  if (op.t === 'log') return sb('logs', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
+  if (op.t === 'dellog') return sb(`logs?id=eq.${op.id}`, { method: 'DELETE' });
+  if (op.t === 'session') return sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
+  if (op.t === 'delsession') return sb(`sessions?id=eq.${op.id}`, { method: 'DELETE' });
+  return Promise.resolve();
+}
+
+function syncState() {
+  if (!navigator.onLine) return 'offline';
+  if (FAILED.length) return 'error';
+  return PENDING.length ? 'pending' : 'ok';
+}
+
 let flushing = false;
 async function flush() {
-  setSync(PENDING.length ? 'pending' : 'ok');
-  if (flushing || !PENDING.length || !navigator.onLine) return;
+  if (flushing || !PENDING.length || !navigator.onLine) { setSync(syncState()); return; }
   flushing = true;
+  setSync('pending');
   try {
     while (PENDING.length) {
       const op = PENDING[0];
-      if (op.t === 'plan') {
-        await sb('plan', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ id: 1, data: PLAN, updated_at: PLAN.updatedAt }]) });
-      } else if (op.t === 'log') {
-        await sb('logs', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
-      } else if (op.t === 'dellog') {
-        await sb(`logs?id=eq.${op.id}`, { method: 'DELETE' });
-      } else if (op.t === 'delsession') {
-        await sb(`sessions?id=eq.${op.id}`, { method: 'DELETE' });
-      } else if (op.t === 'session') {
-        await sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
+      try {
+        await pushOp(op);
+      } catch (e) {
+        if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
+        FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
+        if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
+        save(LS.failed, FAILED);
       }
       // Remove THIS op by identity — not shift(). If a rapid savePlan() replaced the
       // plan marker while we were pushing, `op` is no longer in PENDING, so we leave the
@@ -324,11 +349,25 @@ async function flush() {
       if (idx >= 0) PENDING.splice(idx, 1);
       save(LS.pending, PENDING);
     }
-    save(LS.synced, new Date().toISOString());
-    setSync('ok');
+    if (!FAILED.length) save(LS.synced, new Date().toISOString());
   } catch {
-    setSync(navigator.onLine ? 'pending' : 'offline');
-  } finally { flushing = false; }
+    /* transient — the queue is intact and will be retried */
+  } finally { flushing = false; setSync(syncState()); }
+}
+
+/* Re-queue everything the cloud once rejected and try the whole lot again.
+   Used by the "Back up now" button — after a server-side fix (like weight becoming
+   nullable) the previously-doomed rows go straight through. */
+async function retrySync() {
+  if (FAILED.length) {
+    FAILED.forEach((f) => { if (f && f.op) PENDING.push(f.op); });
+    FAILED = []; save(LS.failed, FAILED); save(LS.pending, PENDING);
+  }
+  toast('Backing up…');
+  await pull();
+  await flush();
+  render();
+  toast(syncState() === 'ok' ? 'All backed up ✓' : 'Still trying — your data is safe on this phone 💗');
 }
 
 let PULL_OK = false, REMOTE_PLAN_SEEN = false;
@@ -350,18 +389,29 @@ async function pull() {
     // (unsynced adds) so a delete on one device propagates here instead of resurrecting.
     const delIds = new Set(PENDING.filter((p) => p.t === 'dellog' || p.t === 'delsession').map((p) => p.id));
     const pendingAddIds = new Set(PENDING.filter((p) => p.t === 'log' || p.t === 'session').map((p) => p.row.id));
-    const merge = (local, remote) => {
+    const merge = (local, remote, kind) => {
+      const rows = remote || [];
+      // SAFETY: an empty cloud table against a phone full of history is never
+      // "she deleted everything" — it's a rotated key, a wiped table, or a
+      // restored project. Keep the phone's copy (it's the real record) and push
+      // it back up, rather than deleting her training history to match.
+      if (!rows.length && local.length) {
+        const keep = local.filter((r) => !delIds.has(r.id));
+        keep.forEach((r) => { if (!pendingAddIds.has(r.id)) PENDING.push({ t: kind, row: r }); });
+        save(LS.pending, PENDING);
+        return keep;
+      }
       const map = new Map();
-      (remote || []).forEach((r) => map.set(r.id, r));
+      rows.forEach((r) => map.set(r.id, r));
       local.forEach((r) => { if (!map.has(r.id) && pendingAddIds.has(r.id)) map.set(r.id, r); });
       return [...map.values()].filter((r) => !delIds.has(r.id));
     };
-    LOGS = merge(LOGS, logRows);
-    SESSIONS = merge(SESSIONS, sesRows);
+    LOGS = merge(LOGS, logRows, 'log');
+    SESSIONS = merge(SESSIONS, sesRows, 'session');
     persistAll();
-    save(LS.synced, new Date().toISOString());
+    if (!PENDING.length && !FAILED.length) save(LS.synced, new Date().toISOString());
     PULL_OK = true;
-    setSync(PENDING.length ? 'pending' : 'ok');
+    setSync(syncState());
   } catch {
     setSync(navigator.onLine ? 'pending' : 'offline');
   }
@@ -371,6 +421,27 @@ function setSync(state) {
   SYNC_STATE = state;
   const dot = $('.sync-dot');
   if (dot) dot.className = 'sync-dot' + (state === 'ok' ? '' : ' ' + state);
+  updateSyncBar();
+}
+
+/* ── the honest sync banner ──
+   A coloured dot is not a warning. If her training log has stopped reaching the
+   cloud, she gets told in plain words, above everything, with a way out. */
+const daysSince = (iso) => (iso ? Math.floor((Date.now() - Date.parse(iso)) / 864e5) : null);
+function syncWarning() {
+  const stale = daysSince(load(LS.synced, null));
+  if (FAILED.length) return `⚠️ ${FAILED.length} ${FAILED.length === 1 ? 'entry' : 'entries'} couldn't back up to the cloud. Nothing is lost — it's all still on this phone.`;
+  if (!navigator.onLine && PENDING.length) return `📴 Offline — ${PENDING.length} change${PENDING.length === 1 ? '' : 's'} saved on this phone, they'll back up automatically.`;
+  if (PENDING.length && stale !== null && stale >= 2) return `⚠️ Not backed up for ${stale} days. ${PENDING.length} change${PENDING.length === 1 ? '' : 's'} waiting.`;
+  if (PENDING.length && stale === null && LOGS.length) return '⚠️ Never backed up to the cloud yet.';
+  return '';
+}
+function updateSyncBar() {
+  const el = document.getElementById('syncbar'); if (!el) return;
+  const msg = LOCKED ? '' : syncWarning();
+  if (!msg) { el.hidden = true; el.innerHTML = ''; return; }
+  el.innerHTML = `<span>${esc(msg)}</span><button onclick="location.hash='#settings'">Fix ›</button>`;
+  el.hidden = false;
 }
 
 /* ── toast & confetti ── */
@@ -992,29 +1063,43 @@ function viewPRs() {
 /* ── view: settings ── */
 function viewSettings() {
   const last = load(LS.synced, null);
+  const st = syncState();
+  const line = st === 'ok' ? 'All backed up ✓'
+    : st === 'error' ? `${FAILED.length} ${FAILED.length === 1 ? 'entry' : 'entries'} the cloud refused — everything is still safe on this phone`
+    : st === 'offline' ? 'Offline — saved on this phone, will back up later'
+    : `${PENDING.length} change${PENDING.length === 1 ? '' : 's'} waiting to back up`;
+  const warn = syncWarning();
   return `${backRow('Settings', '', '#')}
+  ${warn ? `<div class="warn-card">${esc(warn)}</div>` : ''}
   <div class="card">
-    <div class="set-row"><div>Cloud sync<div class="hint">${SYNC_STATE === 'ok' ? 'All backed up ✓' : SYNC_STATE === 'pending' ? 'Saving to cloud…' : 'Offline — saved on this phone, will sync later'}${last ? ` · last sync ${fmtDate(last.slice(0, 10))}` : ''}</div></div>
-      <span class="sync-dot${SYNC_STATE === 'ok' ? '' : ' ' + SYNC_STATE}"></span></div>
-    <div class="set-row"><div>Download my data<div class="hint">Saves a backup file of everything</div></div>
+    <div class="set-row"><div>Cloud sync<div class="hint">${esc(line)}${last ? ` · last backup ${fmtDate(last.slice(0, 10))}` : ' · never backed up yet'}</div></div>
+      <span class="sync-dot${st === 'ok' ? '' : ' ' + st}"></span></div>
+    <div class="set-row"><div>Back up now<div class="hint">Push everything on this phone to the cloud</div></div>
+      <button class="pill-btn" onclick="retrySync()">Back up</button></div>
+    <div class="set-row"><div>Download my data<div class="hint">Saves a file with every lift, workout and your whole plan</div></div>
       <button class="pill-btn" onclick="exportData()">Download</button></div>
     <div class="set-row"><div>Add to Home Screen<div class="hint">Share button → "Add to Home Screen" makes this a real app 📱</div></div></div>
   </div>
   <div class="love">Made with 💗 for Nats, by Jade</div>`;
 }
 function exportData() {
-  const blob = new Blob([JSON.stringify({ plan: PLAN, logs: LOGS, sessions: SESSIONS }, null, 2)], { type: 'application/json' });
+  // Everything, including anything still queued or rejected — a backup that
+  // quietly skips the un-synced rows is exactly the backup you don't want.
+  const payload = { app: 'nats-lifts', exportedAt: new Date().toISOString(), plan: PLAN, logs: LOGS, sessions: SESSIONS, pending: PENDING, failed: FAILED };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `nats-lifts-backup-${todayISO()}.json`;
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('Backup saved 💾');
 }
 
 /* ── router ── */
 let lastRenderKey = null;
 function render() {
   const app = $('#app');
+  updateSyncBar();
   if (LOCKED) { app.innerHTML = renderLock(); lastRenderKey = '__lock'; return; }
   const h = location.hash.replace(/^#\/?/, '');
   const [route, a, b] = h.split('/');
@@ -1035,7 +1120,7 @@ function render() {
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, bump, applyTemplate, saveAsTemplate, delTemplate, restoreStarters, pickToggle, pickCustom, pinPress, undoWorkout });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, retrySync, bump, applyTemplate, saveAsTemplate, delTemplate, restoreStarters, pickToggle, pickCustom, pinPress, undoWorkout });
 
 /* ── plan migration (idempotent; runs on load and after each pull) ── */
 function migratePlan() {
@@ -1087,5 +1172,8 @@ function migratePlan() {
   if (freshSeed && PULL_OK && !REMOTE_PLAN_SEEN) savePlan();
   render();
   flush();
+  // Keep trying in the background. Before this, a failed flush only got another
+  // chance on her next tap — an app left open with a full queue never retried.
+  setInterval(() => { if (navigator.onLine && PENDING.length) flush(); }, 60e3);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 })();

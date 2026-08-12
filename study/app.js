@@ -8,7 +8,7 @@
 /* ── config (same Supabase project as Nats Lifts, own tables) ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', active: 'ns_active', synced: 'ns_last_sync', celebrated: 'ns_goal_day' };
+const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', active: 'ns_active', synced: 'ns_last_sync', celebrated: 'ns_goal_day', failed: 'ns_failed' };
 
 /* ── tiny helpers ── */
 const $ = (sel) => document.querySelector(sel);
@@ -52,6 +52,7 @@ function defaultState() {
 let STATE = load(LS.state, null) || defaultState();
 let SESSIONS = load(LS.sessions, []);
 let PENDING = load(LS.pending, []);
+let FAILED = load(LS.failed, []); // ops the cloud permanently rejected — quarantined, never lost
 let ACTIVE = load(LS.active, null); // {subjectId, startedAt, accumMs, running, lastResume, distractions, awayPause}
 let SYNC_STATE = navigator.onLine ? 'pending' : 'offline';
 
@@ -82,6 +83,37 @@ function streak() {
     if (minutesOn(day) >= 15) { n++; day = dayShift(day, -1); } else break;
   }
   return n;
+}
+/* Last 7 days, oldest → today. She has a daily goal and a streak but no way to
+   see the shape of a week; this is that view, in the garden's own colours. */
+function weekDays() {
+  const today = todayISO();
+  const out = [];
+  for (let i = 6; i >= 0; i--) {
+    const iso = dayShift(today, -i);
+    const [y, m, d] = iso.split('-').map(Number);
+    out.push({ iso, min: minutesOn(iso), dl: 'SMTWTFS'[new Date(y, m - 1, d).getDay()], today: i === 0 });
+  }
+  return out;
+}
+function weekStripHTML() {
+  const days = weekDays();
+  const total = days.reduce((s, d) => s + d.min, 0);
+  if (!total) return '';
+  const goal = STATE.goalMin || 540;
+  const peak = Math.max(goal, ...days.map((d) => d.min));
+  const bars = days.map((d) => {
+    const pct = peak ? (d.min / peak) * 100 : 0;
+    const cls = !d.min ? 'col empty' : d.min >= goal ? 'col goal' : 'col';
+    return `<div class="weekbar${d.today ? ' is-today' : ''}" title="${fmtDate(d.iso)} · ${fmtDur(d.min)}">
+      <div class="${cls}" style="height:${Math.max(4, pct).toFixed(1)}%"></div>
+      <div class="dl">${d.dl}</div>
+    </div>`;
+  }).join('');
+  return `<div class="weekstrip">
+    <div class="weekstrip-head"><b>Last 7 days</b><span>${fmtDur(total)} total</span></div>
+    <div class="weekbars">${bars}</div>
+  </div>`;
 }
 function bestDayMin(id) {
   const perDay = {};
@@ -245,25 +277,50 @@ async function sb(path, opts = {}) {
     ...opts,
     headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
-  if (!res.ok) throw new Error(`sb ${res.status}`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    const err = new Error(`sb ${res.status} ${body.slice(0, 200)}`);
+    err.status = res.status; // callers need this to tell "retry later" from "never"
+    throw err;
+  }
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 }
 
+/* A 4xx (other than a timeout or a rate-limit) means the cloud will NEVER accept
+   this exact row, so retrying it forever head-of-line blocks every session queued
+   behind it. (That is precisely how Nats Lifts silently stopped syncing for a
+   month.) Permanent failures get quarantined here instead, and surfaced. */
+const isPermanent = (e) => e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+
+function pushOp(op) {
+  if (op.t === 'state') return sb('study_state', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ id: 1, data: STATE, updated_at: STATE.updatedAt }]) });
+  if (op.t === 'session') return sb('study_sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
+  if (op.t === 'delsession') return sb(`study_sessions?id=eq.${op.id}`, { method: 'DELETE' });
+  return Promise.resolve();
+}
+
+function syncState() {
+  if (!navigator.onLine) return 'offline';
+  if (FAILED.length) return 'error';
+  return PENDING.length ? 'pending' : 'ok';
+}
+
 let flushing = false;
 async function flush() {
-  setSync(PENDING.length ? 'pending' : 'ok');
-  if (flushing || !PENDING.length || !navigator.onLine) return;
+  if (flushing || !PENDING.length || !navigator.onLine) { setSync(syncState()); return; }
   flushing = true;
+  setSync('pending');
   try {
     while (PENDING.length) {
       const op = PENDING[0];
-      if (op.t === 'state') {
-        await sb('study_state', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ id: 1, data: STATE, updated_at: STATE.updatedAt }]) });
-      } else if (op.t === 'session') {
-        await sb('study_sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
-      } else if (op.t === 'delsession') {
-        await sb(`study_sessions?id=eq.${op.id}`, { method: 'DELETE' });
+      try {
+        await pushOp(op);
+      } catch (e) {
+        if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
+        FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
+        if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
+        save(LS.failed, FAILED);
       }
       // remove THIS op by identity, not shift() — a rapid saveState() may have
       // replaced the state marker mid-push (same lost-update guard as lifts)
@@ -271,11 +328,22 @@ async function flush() {
       if (idx >= 0) PENDING.splice(idx, 1);
       save(LS.pending, PENDING);
     }
-    save(LS.synced, new Date().toISOString());
-    setSync('ok');
+    if (!FAILED.length) save(LS.synced, new Date().toISOString());
   } catch {
-    setSync(navigator.onLine ? 'pending' : 'offline');
-  } finally { flushing = false; }
+    /* transient — the queue is intact and will be retried */
+  } finally { flushing = false; setSync(syncState()); }
+}
+
+async function retrySync() {
+  if (FAILED.length) {
+    FAILED.forEach((f) => { if (f && f.op) PENDING.push(f.op); });
+    FAILED = []; save(LS.failed, FAILED); save(LS.pending, PENDING);
+  }
+  toast('Backing up…');
+  await pull();
+  await flush();
+  render();
+  toast(syncState() === 'ok' ? 'All backed up ✓' : 'Still trying — your garden is safe on this phone 🌿');
 }
 
 async function pull() {
@@ -291,13 +359,23 @@ async function pull() {
     }
     const delIds = new Set(PENDING.filter((p) => p.t === 'delsession').map((p) => p.id));
     const pendingAddIds = new Set(PENDING.filter((p) => p.t === 'session').map((p) => p.row.id));
-    const map = new Map();
-    (sesRows || []).forEach((r) => map.set(r.id, r));
-    SESSIONS.forEach((r) => { if (!map.has(r.id) && pendingAddIds.has(r.id)) map.set(r.id, r); });
-    SESSIONS = [...map.values()].filter((r) => !delIds.has(r.id));
+    const rows = sesRows || [];
+    // SAFETY: an empty cloud table against a phone full of sessions is never
+    // "she deleted everything" — it's a rotated key, a wiped table, or a restored
+    // project. Keep the phone's copy and push it back up, rather than deleting
+    // months of study history to match an empty cloud.
+    if (!rows.length && SESSIONS.length) {
+      SESSIONS = SESSIONS.filter((r) => !delIds.has(r.id));
+      SESSIONS.forEach((r) => { if (!pendingAddIds.has(r.id)) PENDING.push({ t: 'session', row: r }); });
+    } else {
+      const map = new Map();
+      rows.forEach((r) => map.set(r.id, r));
+      SESSIONS.forEach((r) => { if (!map.has(r.id) && pendingAddIds.has(r.id)) map.set(r.id, r); });
+      SESSIONS = [...map.values()].filter((r) => !delIds.has(r.id));
+    }
     persistAll();
-    save(LS.synced, new Date().toISOString());
-    setSync(PENDING.length ? 'pending' : 'ok');
+    if (!PENDING.length && !FAILED.length) save(LS.synced, new Date().toISOString());
+    setSync(syncState());
   } catch {
     setSync(navigator.onLine ? 'pending' : 'offline');
   }
@@ -307,6 +385,28 @@ function setSync(state) {
   SYNC_STATE = state;
   const dot = $('.sync-dot');
   if (dot) dot.className = 'sync-dot' + (state === 'ok' ? '' : ' ' + state);
+  updateSyncBar();
+}
+
+/* ── the honest sync banner ──
+   A coloured dot is not a warning. If her study history has stopped reaching the
+   cloud she gets told in plain words, above everything, with a way out. */
+const daysSince = (iso) => (iso ? Math.floor((Date.now() - Date.parse(iso)) / 864e5) : null);
+function syncWarning() {
+  const stale = daysSince(load(LS.synced, null));
+  if (FAILED.length) return `⚠️ ${FAILED.length} session${FAILED.length === 1 ? '' : 's'} couldn't back up to the cloud. Nothing is lost — it's all still on this phone.`;
+  if (!navigator.onLine && PENDING.length) return `📴 Offline — ${PENDING.length} change${PENDING.length === 1 ? '' : 's'} saved on this phone, they'll back up automatically.`;
+  if (PENDING.length && stale !== null && stale >= 2) return `⚠️ Not backed up for ${stale} days. ${PENDING.length} change${PENDING.length === 1 ? '' : 's'} waiting.`;
+  if (PENDING.length && stale === null && SESSIONS.length) return '⚠️ Never backed up to the cloud yet.';
+  return '';
+}
+function updateSyncBar() {
+  const el = document.getElementById('syncbar'); if (!el) return;
+  // never intrude on a running focus session — that screen is deliberately calm
+  const msg = (ACTIVE && location.hash.startsWith('#focus/')) ? '' : syncWarning();
+  if (!msg) { el.hidden = true; el.innerHTML = ''; return; }
+  el.innerHTML = `<span>${esc(msg)}</span><button onclick="location.hash='#settings'">Fix ›</button>`;
+  el.hidden = false;
 }
 
 /* ── toast & leaf burst ── */
@@ -546,7 +646,7 @@ function viewHome() {
         <button class="btn-main" onclick="location.hash='#plant'">Plant a subject 🌱</button>
       </div>`;
 
-  return topBar() + hero + todayList + garden;
+  return topBar() + hero + weekStripHTML() + todayList + garden;
 }
 
 function viewPlant() {
@@ -670,10 +770,33 @@ function viewSettings() {
       </div>
     </div>
     <div class="card">
-      <p class="note">Sync: ${SYNC_STATE === 'ok' ? 'up to date ✓' : SYNC_STATE}${last ? ` · last ${new Date(last).toLocaleString()}` : ''}<br>
-      Your garden lives on this phone and backs itself up to the cloud automatically.</p>
+      <div class="set-row"><div><b>Cloud backup</b><span class="hint">${esc(syncLine())}${last ? ` · last backup ${fmtDate(last.slice(0, 10))}` : ' · never backed up yet'}</span></div>
+        <span class="sync-dot${syncState() === 'ok' ? '' : ' ' + syncState()}"></span></div>
+      <div class="set-row"><div><b>Back up now</b><span class="hint">Push everything on this phone to the cloud</span></div>
+        <button class="pill-btn" onclick="retrySync()">Back up</button></div>
+      <div class="set-row"><div><b>Download my garden</b><span class="hint">Saves a file with every subject and focus session</span></div>
+        <button class="pill-btn" onclick="exportData()">Download</button></div>
     </div>
     <button class="btn-ghost" onclick="location.href='../'">🏡 Back to Nat’s hub</button>`;
+}
+function syncLine() {
+  const st = syncState();
+  if (st === 'ok') return 'All backed up ✓';
+  if (st === 'error') return `${FAILED.length} session${FAILED.length === 1 ? '' : 's'} the cloud refused — all still safe on this phone`;
+  if (st === 'offline') return 'Offline — saved on this phone, will back up later';
+  return `${PENDING.length} change${PENDING.length === 1 ? '' : 's'} waiting to back up`;
+}
+function exportData() {
+  // Everything, including anything still queued or rejected — a backup that
+  // quietly skips the un-synced rows is exactly the backup you don't want.
+  const payload = { app: 'nats-study', exportedAt: new Date().toISOString(), state: STATE, sessions: SESSIONS, pending: PENDING, failed: FAILED };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `nats-study-backup-${todayISO()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('Backup saved 💾');
 }
 function goalAdj(d) {
   STATE.goalMin = Math.max(30, Math.min(960, (STATE.goalMin || 540) + d));
@@ -685,6 +808,7 @@ function toggleStrict(v) { STATE.strict = !!v; saveState(); toast(v ? 'Strict fo
 let lastRenderKey = null;
 function render() {
   const h = location.hash.replace(/^#\/?/, '');
+  updateSyncBar();
   // an active session always pulls you back to it
   if (ACTIVE && !h.startsWith('focus/')) {
     location.hash = `#focus/${ACTIVE.subjectId}`;
@@ -715,7 +839,11 @@ window.addEventListener('offline', () => setSync('offline'));
   }
   if (ACTIVE) acquireWake();
   render();
-  pull().then(render);
+  // BUG FIX: boot never flushed. A session queued while offline sat in PENDING
+  // until she happened to finish another one — sometimes for weeks, and it only
+  // ever lived on this phone until then.
+  pull().then(() => { render(); return flush(); }).then(render);
   setInterval(pull, 5 * 60e3);
+  setInterval(() => { if (navigator.onLine && PENDING.length) flush(); }, 60e3);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { });
 })();
