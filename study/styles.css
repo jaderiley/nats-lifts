@@ -303,3 +303,24 @@ a { color: var(--green); text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   .sway, .sway-hi, .tree-pop { animation: none; }
 }
+
+/* device-key lock (same as lifts) */
+.lock { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 82vh; text-align: center; }
+.lock-heart { font-size: 34px; margin-bottom: 10px; }
+.lock-title { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; }
+.lock-title .heart { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lock-sub { font-size: 14px; font-weight: 600; color: var(--muted); margin-top: 8px; min-height: 20px; }
+.lock-sub.err { color: var(--blush); }
+.pin-dots { display: flex; gap: 16px; margin: 26px 0 30px; }
+.pin-dot { width: 15px; height: 15px; border-radius: 50%; border: 2.5px solid #BFE0C9; box-sizing: border-box; transition: all 0.15s; }
+.pin-dot.filled { background: var(--grad); border-color: transparent; transform: scale(1.12); }
+.pin-dots--key { gap: 7px; }
+.pin-dots--key .pin-dot { width: 12px; height: 12px; }
+.pin-dots--key .pin-dot:nth-child(4n):not(:last-child) { margin-right: 10px; }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 74px); gap: 16px; justify-content: center; }
+.pin-key {
+  width: 74px; height: 74px; border-radius: 50%; background: var(--card); box-shadow: var(--shadow);
+  font-size: 27px; font-weight: 700; color: var(--ink); display: grid; place-items: center;
+}
+.pin-key:active { background: var(--grad-soft); }
+.pin-key.ghost { background: transparent; box-shadow: none; pointer-events: none; }

@@ -289,10 +289,21 @@ function deleteSession(id) {
 }
 
 /* ── sync engine (Supabase PostgREST, no SDK) ── */
+/* Device key (2026-10-10). The publishable key above is public, so on its own it
+   opens nothing: every table's RLS policy calls public.nats_ok(), which checks the
+   x-nats-key header against a hash held in the database. The key itself lives only
+   in this device's localStorage (entered once on the lock screen), never in code.
+   Shared with /study/ (same origin, same storage key). */
+const DK_LS = 'nats_device_key';
+let DEVICE_KEY = (() => { try { return localStorage.getItem(DK_LS) || ''; } catch { return ''; } })();
+
 async function sb(path, opts = {}) {
+  // No key yet: behave like "offline" (status 0 = transient) so nothing queued is
+  // quarantined or dropped; it all goes up once the key is entered.
+  if (!DEVICE_KEY) { const e = new Error('sb no device key'); e.status = 0; throw e; }
   const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
     ...opts,
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'x-nats-key': DEVICE_KEY, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -928,28 +939,65 @@ function pickCustom(dayId) {
   const again = $('#pick-custom'); if (again) again.focus();
 }
 
-/* ── PIN lock (casual privacy gate — not real security; PIN lives in client code) ── */
-let LOCKED = sessionStorage.getItem('nl_unlocked') !== '1';
-let pinEntry = '', pinErr = '';
+/* ── device-key lock: shown until this device has a key the database accepts ── */
+const KEY_LEN = 12;
+let LOCKED = !DEVICE_KEY;
+let FRESH_DEVICE = false; // set at boot when this phone had no plan yet (default seeded)
+let pinEntry = '', pinErr = '', pinBusy = false;
 function renderLock() {
-  const dots = [0, 1, 2, 3].map((i) => `<span class="pin-dot${i < pinEntry.length ? ' filled' : ''}"></span>`).join('');
+  const dots = Array.from({ length: KEY_LEN }, (_, i) => `<span class="pin-dot${i < pinEntry.length ? ' filled' : ''}"></span>`).join('');
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫']
     .map((k) => k === '' ? '<span class="pin-key ghost"></span>' : `<button class="pin-key" onclick="pinPress('${k}')">${k}</button>`).join('');
   return `<div class="lock">
     <div class="lock-heart">💪💗</div>
     <div class="lock-title">Nats <span class="heart">Lifts</span></div>
-    <div class="lock-sub${pinErr ? ' err' : ''}">${pinErr || 'Enter your PIN'}</div>
-    <div class="pin-dots">${dots}</div>
+    <div class="lock-sub${pinErr ? ' err' : ''}">${pinBusy ? 'Checking…' : (pinErr || 'Enter your 12-digit key (only once on this phone)')}</div>
+    <div class="pin-dots pin-dots--key">${dots}</div>
     <div class="pin-pad">${keys}</div>
   </div>`;
 }
-function pinPress(k) {
+async function checkKey(key) {
+  const res = await fetch(`${SB_URL}/rest/v1/rpc/nats_ok`, {
+    method: 'POST',
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'x-nats-key': key, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error(`check ${res.status}`);
+  return (await res.json()) === true;
+}
+async function pinPress(k) {
+  if (pinBusy) return;
   pinErr = '';
   if (k === '⌫') pinEntry = pinEntry.slice(0, -1);
-  else if (pinEntry.length < 4) pinEntry += k;
-  if (pinEntry.length === 4) {
-    if (pinEntry === '7247') { LOCKED = false; sessionStorage.setItem('nl_unlocked', '1'); pinEntry = ''; }
-    else { pinErr = 'Wrong PIN — try again'; pinEntry = ''; if (navigator.vibrate) navigator.vibrate(200); }
+  else if (pinEntry.length < KEY_LEN) pinEntry += k;
+  if (pinEntry.length === KEY_LEN) {
+    const key = pinEntry; pinBusy = true; render();
+    let ok = false;
+    try { ok = await checkKey(key); } catch { pinErr = 'Needs internet this one time — try again when online'; }
+    pinBusy = false; pinEntry = '';
+    if (ok) {
+      DEVICE_KEY = key; LOCKED = false;
+      try { localStorage.setItem(DK_LS, key); } catch {}
+      render();
+      // Fresh phone: whatever plan is queued is the seeded default (migratePlan may
+      // have queued it). Drop it so pull() can load her real plan instead of the
+      // default overwriting it — same guard as boot.
+      // migratePlan's savePlan() also stamped the default "now", which would beat the
+      // real cloud plan in pull()'s newest-wins — so put it back to EPOCH as well.
+      // Rows an older app version had rejected (before it had the key) go back in the queue.
+      if (FAILED.length) { FAILED.forEach((f) => { if (f && f.op) PENDING.push(f.op); }); FAILED = []; save(LS.failed, FAILED); save(LS.pending, PENDING); }
+      if (FRESH_DEVICE) {
+        PENDING = PENDING.filter((p) => p.t !== 'plan'); save(LS.pending, PENDING);
+        PLAN.updatedAt = EPOCH; save(LS.plan, PLAN);
+      }
+      await pull();
+      if (FRESH_DEVICE && PULL_OK && !REMOTE_PLAN_SEEN) savePlan();
+      FRESH_DEVICE = false;
+      render(); flush();
+      return;
+    }
+    if (!pinErr) pinErr = "That key didn't work — try again";
+    if (navigator.vibrate) navigator.vibrate(200);
   }
   render();
 }
@@ -1155,8 +1203,7 @@ function migratePlan() {
 (async function boot() {
   // Fresh device: seed the default but DON'T queue a push and DON'T stamp it "now" —
   // pull() must be free to replace it with the real cloud plan (else we'd clobber it).
-  let freshSeed = false;
-  if (!PLAN) { PLAN = defaultPlan(); freshSeed = true; save(LS.plan, PLAN); }
+  if (!PLAN) { PLAN = defaultPlan(); FRESH_DEVICE = true; save(LS.plan, PLAN); }
   // resume an unfinished workout if one was left open
   if (ACTIVE && !location.hash.startsWith('#session/')) {
     if (Date.now() - ACTIVE.startedAt < 6 * 3600e3) location.hash = `#session/${ACTIVE.dayId}`;
@@ -1169,7 +1216,7 @@ function migratePlan() {
   await pull();
   migratePlan();
   // Only seed the cloud if we actually reached it AND it had no plan (never when merely offline).
-  if (freshSeed && PULL_OK && !REMOTE_PLAN_SEEN) savePlan();
+  if (FRESH_DEVICE && PULL_OK && !REMOTE_PLAN_SEEN) { FRESH_DEVICE = false; savePlan(); }
   render();
   flush();
   // Keep trying in the background. Before this, a failed flush only got another

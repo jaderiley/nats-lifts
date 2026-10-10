@@ -272,10 +272,16 @@ function sproutSVG(subject, minutes, opts = {}) {
 }
 
 /* ── sync engine (Supabase PostgREST, no SDK — same pattern as Nats Lifts) ── */
+/* Device key (2026-10-10) — see the note in /lifts/app.js. Same origin, same
+   storage key, so entering it in either app unlocks both on that device. */
+const DK_LS = 'nats_device_key';
+let DEVICE_KEY = (() => { try { return localStorage.getItem(DK_LS) || ''; } catch { return ''; } })();
+
 async function sb(path, opts = {}) {
+  if (!DEVICE_KEY) { const e = new Error('sb no device key'); e.status = 0; throw e; } // transient: keep the queue
   const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
     ...opts,
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'x-nats-key': DEVICE_KEY, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -804,11 +810,62 @@ function goalAdj(d) {
 }
 function toggleStrict(v) { STATE.strict = !!v; saveState(); toast(v ? 'Strict focus on 🍃' : 'Strict focus off'); }
 
+/* ── device-key lock: shown until this device has a key the database accepts.
+   Never hides a running focus session (the timer view wins). ── */
+const KEY_LEN = 12;
+let pinEntry = '', pinErr = '', pinBusy = false;
+function renderLock() {
+  const dots = Array.from({ length: KEY_LEN }, (_, i) => `<span class="pin-dot${i < pinEntry.length ? ' filled' : ''}"></span>`).join('');
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫']
+    .map((k) => k === '' ? '<span class="pin-key ghost"></span>' : `<button class="pin-key" onclick="pinPress('${k}')">${k}</button>`).join('');
+  return `<div class="lock">
+    <div class="lock-heart">🌱📚</div>
+    <div class="lock-title">Nats <span class="heart">Study</span></div>
+    <div class="lock-sub${pinErr ? ' err' : ''}">${pinBusy ? 'Checking…' : (pinErr || 'Enter your 12-digit key (only once on this phone)')}</div>
+    <div class="pin-dots pin-dots--key">${dots}</div>
+    <div class="pin-pad">${keys}</div>
+  </div>`;
+}
+async function checkKey(key) {
+  const res = await fetch(`${SB_URL}/rest/v1/rpc/nats_ok`, {
+    method: 'POST',
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'x-nats-key': key, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error(`check ${res.status}`);
+  return (await res.json()) === true;
+}
+async function pinPress(k) {
+  if (pinBusy) return;
+  pinErr = '';
+  if (k === '⌫') pinEntry = pinEntry.slice(0, -1);
+  else if (pinEntry.length < KEY_LEN) pinEntry += k;
+  if (pinEntry.length === KEY_LEN) {
+    const key = pinEntry; pinBusy = true; render();
+    let ok = false;
+    try { ok = await checkKey(key); } catch { pinErr = 'Needs internet this one time — try again when online'; }
+    pinBusy = false; pinEntry = '';
+    if (ok) {
+      DEVICE_KEY = key;
+      try { localStorage.setItem(DK_LS, key); } catch {}
+      render();
+      // Rows an older app version had rejected (before it had the key) go back in the queue.
+      if (FAILED.length) { FAILED.forEach((f) => { if (f && f.op) PENDING.push(f.op); }); FAILED = []; save(LS.failed, FAILED); save(LS.pending, PENDING); }
+      await pull(); render(); await flush(); render();
+      return;
+    }
+    if (!pinErr) pinErr = "That key didn't work — try again";
+    if (navigator.vibrate) navigator.vibrate(200);
+  }
+  render();
+}
+
 /* ── router ── */
 let lastRenderKey = null;
 function render() {
   const h = location.hash.replace(/^#\/?/, '');
   updateSyncBar();
+  if (!DEVICE_KEY && !ACTIVE) { $('#app').innerHTML = renderLock(); lastRenderKey = '__lock'; return; }
   // an active session always pulls you back to it
   if (ACTIVE && !h.startsWith('focus/')) {
     location.hash = `#focus/${ACTIVE.subjectId}`;

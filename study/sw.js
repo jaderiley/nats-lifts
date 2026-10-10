@@ -1,6 +1,7 @@
 /* Nats Study service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v3'; // v3: flush on boot (queued sessions were stranded), sync warning + backup export, last-7-days strip
+const VERSION = 'v4'; // v4: device key lock; the database now checks it
+// prev // v3: flush on boot (queued sessions were stranded), sync warning + backup export, last-7-days strip
 const CACHE = `nats-study-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
 

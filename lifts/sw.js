@@ -1,6 +1,7 @@
 /* Nats Lifts service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v11'; // v11: sync can no longer fail silently — failed rows quarantined, plain-language warning, backup export
+const VERSION = 'v12'; // v12: device key replaces the client-side PIN; the database now checks it
+// prev // v11: sync can no longer fail silently — failed rows quarantined, plain-language warning, backup export
 const CACHE = `nats-lifts-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
 
